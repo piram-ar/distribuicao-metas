@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Proxy reverso do IIS para a Distribuição de Metas (opcional).
+  Pré-requisitos no IIS: módulos URL Rewrite e Application Request Routing (ARR),
+  com "Enable proxy" ligado em ARR > Server Proxy Settings.
+  Copie este arquivo como web.config na pasta física do site do IIS (ex.: C:\inetpub\metas)
+  e instale a aplicação com -SomenteLocal (escutando apenas em 127.0.0.1).
+  Ajuste a porta abaixo se não usar a 3000. Mantenha a autenticação ANÔNIMA no site:
+  o login é feito pela própria aplicação com o Microsoft Entra ID.
+-->
+<configuration>
+  <system.webServer>
+    <rewrite>
+      <rules>
+        <rule name="DistribuicaoMetas" stopProcessing="true">
+          <match url="(.*)" />
+          <action type="Rewrite" url="http://127.0.0.1:3000/{R:1}" />
+        </rule>
+      </rules>
+    </rewrite>
+    <security>
+      <requestFiltering>
+        <!-- Importações grandes de CSV/XLSX (50 MB). -->
+        <requestLimits maxAllowedContentLength="52428800" />
+      </requestFiltering>
+    </security>
+  </system.webServer>
+</configuration>

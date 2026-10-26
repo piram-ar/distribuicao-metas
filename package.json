@@ -1,0 +1,17 @@
+{
+  "name": "distribuicao-metas",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Desdobramento e distribuição de metas (Top-Down e Bottom-Up) para cooperativas de crédito",
+  "type": "module",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "seed": "node --disable-warning=ExperimentalWarning src/seed.js",
+    "test": "node --disable-warning=ExperimentalWarning --test",
+    "backup": "node --disable-warning=ExperimentalWarning src/backup.js",
+    "empacotar": "powershell -NoProfile -ExecutionPolicy Bypass -File empacotar.ps1"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

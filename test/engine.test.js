@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  largestRemainder, calcularShares, calcularSazonalidade, sugerirDistribuicao,
+  limitesAlcada, violaLimite, redistribuir, ajustarMeses, soma,
+} from '../shared/engine.js';
+import { parseCentavos, formatarCentavos } from '../shared/numeros.js';
+
+test('largestRemainder fecha exatamente o total', () => {
+  for (const total of [100, 1, 0, 999_999_999_99, -12345, 7]) {
+    const partes = largestRemainder(total, [1, 1, 1]);
+    assert.equal(soma(partes), total);
+  }
+  assert.deepEqual(largestRemainder(100, [1, 1, 1]), [34, 33, 33]);
+  assert.deepEqual(largestRemainder(10, [0, 0]), [5, 5]);
+});
+
+test('largestRemainder respeita o passo de quantidade inteira', () => {
+  const partes = largestRemainder(1700, [3, 2, 2], 100);
+  assert.equal(soma(partes), 1700);
+  assert.ok(partes.every((p) => p % 100 === 0));
+});
+
+test('shares ponderados somam 1 e caem para o tamanho sem histórico', () => {
+  const carteiras = [
+    { historico: 300, associados: 10, volume: 100 },
+    { historico: 100, associados: 30, volume: 300 },
+  ];
+  const { shares } = calcularShares(carteiras, 0.6, 0.4);
+  assert.ok(Math.abs(soma(shares.map((s) => s.S)) - 1) < 1e-12);
+  assert.ok(Math.abs(shares[0].S - (0.75 * 0.6 + 0.25 * 0.4)) < 1e-12);
+
+  const semHist = calcularShares(carteiras.map((c) => ({ ...c, historico: 0 })), 0.6, 0.4);
+  assert.equal(semHist.semHistorico, true);
+  assert.ok(Math.abs(semHist.shares[1].S - 0.75) < 1e-12);
+});
+
+test('sugestão fecha anual e mensal em centavos', () => {
+  const W = calcularSazonalidade([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'HISTORICA').pesos;
+  const sug = sugerirDistribuicao(1_234_567_89, [0.5, 0.3, 0.2], W);
+  assert.equal(soma(sug.map((s) => s.anual)), 1_234_567_89);
+  for (const s of sug) assert.equal(soma(s.meses), s.anual);
+});
+
+test('alçada em aritmética inteira', () => {
+  assert.equal(violaLimite(115_00, 100_00, 1500), false);
+  assert.equal(violaLimite(115_01, 100_00, 1500), true);
+  assert.equal(violaLimite(85_00, 100_00, 1500), false);
+  assert.equal(violaLimite(1, 0, 1500), true);
+  assert.deepEqual(limitesAlcada(100_00, 1500), { min: 85_00, max: 115_00 });
+});
+
+test('redistribuir fecha a diferença respeitando a alçada e as travas', () => {
+  const itens = [
+    { sugerido: 1000_00, ajustado: 900_00, travado: true },
+    { sugerido: 1000_00, ajustado: 1000_00, travado: false },
+    { sugerido: 2000_00, ajustado: 2000_00, travado: false },
+  ];
+  const { ajustados, residuo } = redistribuir(itens, 4000_00, 1500);
+  assert.equal(residuo, 0);
+  assert.equal(soma(ajustados), 4000_00);
+  assert.equal(ajustados[0], 900_00);
+  ajustados.forEach((v, i) => assert.equal(violaLimite(v, itens[i].sugerido, 1500), false));
+});
+
+test('redistribuir devolve resíduo quando a alçada não comporta', () => {
+  const itens = [
+    { sugerido: 1000_00, ajustado: 500_00, travado: true },
+    { sugerido: 1000_00, ajustado: 1000_00, travado: false },
+  ];
+  const { ajustados, residuo } = redistribuir(itens, 2000_00, 1500);
+  assert.equal(ajustados[1], 1150_00);
+  assert.equal(residuo, 350_00);
+});
+
+test('ajustarMeses mantém o desenho mensal', () => {
+  const meses = [100, 200, 300, 400, 0, 0, 0, 0, 0, 0, 0, 0];
+  const novos = ajustarMeses(meses, 2000, new Array(12).fill(1 / 12));
+  assert.equal(soma(novos), 2000);
+  assert.deepEqual(novos.slice(0, 4), [200, 400, 600, 800]);
+});
+
+test('números em formato brasileiro', () => {
+  assert.equal(parseCentavos('1.234.567,89'), 123456789);
+  assert.equal(parseCentavos('R$ 1.234,5'), 123450);
+  assert.equal(parseCentavos('1234.56'), 123456);
+  assert.equal(parseCentavos('1.500'), 150000);
+  assert.equal(parseCentavos('(10,00)'), -1000);
+  assert.equal(parseCentavos('abc'), null);
+  assert.equal(formatarCentavos(123456789), '1.234.567,89');
+  assert.equal(formatarCentavos(-5), '-0,05');
+});

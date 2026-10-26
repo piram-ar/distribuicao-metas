@@ -1,0 +1,19 @@
+# Banco e backups locais
+data/
+backups/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Pacotes gerados (publicados como Release no GitHub)
+dist/
+
+# Configuração e segredos de instalação
+config.json
+certificado/
+*.pfx
+*.p12
+logs/
+
+node_modules/

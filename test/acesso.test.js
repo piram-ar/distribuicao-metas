@@ -1,0 +1,238 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { abrirBanco } from '../src/db.js';
+import { popularSeed, garantirUsuariosExemplo, ANO_CICLO_EXEMPLO as ANO } from '../src/seed.js';
+import * as acesso from '../src/acesso.js';
+import { criarApi } from '../src/api.js';
+import { criarAutenticacao } from '../src/auth.js';
+import { validarIdToken } from '../src/oidc.js';
+
+function novoBanco() {
+  const db = abrirBanco(':memory:');
+  popularSeed(db);
+  garantirUsuariosExemplo(db);
+  return db;
+}
+
+const idFilial = (db, codigo) => db.prepare('SELECT id FROM filiais WHERE codigo_filial = ?').get(codigo).id;
+const usuario = (db, login) => acesso.obterUsuario(db, db.prepare('SELECT id FROM usuarios WHERE login = ?').get(login).id);
+
+test('matriz de perfis: master não distribui, agência não mexe em metas e cadastros', () => {
+  const p = (perfil) => ({ perfil, filiais: [] });
+  assert.ok(acesso.pode(p('ADMINISTRADOR'), 'usuarios'));
+  assert.ok(acesso.pode(p('PLANEJADOR_MASTER'), 'metas.editar'));
+  assert.ok(acesso.pode(p('PLANEJADOR_MASTER'), 'mesa.reabrir'));
+  assert.ok(!acesso.pode(p('PLANEJADOR_MASTER'), 'mesa.editar'));
+  assert.ok(!acesso.pode(p('PLANEJADOR_MASTER'), 'usuarios'));
+  assert.ok(acesso.pode(p('PLANEJADOR_AGENCIA'), 'mesa.homologar'));
+  for (const perm of ['metas.editar', 'parametros.editar', 'cadastros.ver', 'importacao', 'mesa.reabrir', 'usuarios']) {
+    assert.ok(!acesso.pode(p('PLANEJADOR_AGENCIA'), perm), perm);
+  }
+  assert.throws(() => acesso.pode(p('ADMINISTRADOR'), 'inexistente'));
+});
+
+test('cadastro de usuários: login normalizado, filial obrigatória para agência e último administrador protegido', () => {
+  const db = novoBanco();
+  const u = acesso.criarUsuario(db, { login: ' Maria.Silva@Coop.com.br ', nome: 'Maria', perfil: 'PLANEJADOR_AGENCIA', filiais: [idFilial(db, '0102')] });
+  assert.equal(u.login, 'maria.silva@coop.com.br');
+  assert.deepEqual(u.filiais, [idFilial(db, '0102')]);
+  assert.throws(() => acesso.criarUsuario(db, { login: 'MARIA.SILVA@coop.com.br', nome: 'Outra', perfil: 'PLANEJADOR_MASTER' }), /Já existe/);
+  assert.throws(() => acesso.criarUsuario(db, { login: 'x@coop.com.br', nome: 'X', perfil: 'PLANEJADOR_AGENCIA', filiais: [] }), /ao menos uma filial/);
+  assert.throws(() => acesso.criarUsuario(db, { login: 'sem-arroba', nome: 'X', perfil: 'PLANEJADOR_MASTER' }), /formato/);
+  // Master não guarda filiais.
+  assert.deepEqual(acesso.atualizarUsuario(db, u.id, { perfil: 'PLANEJADOR_MASTER' }).filiais, []);
+
+  const admin = usuario(db, 'admin@exemplo.coop');
+  assert.throws(() => acesso.alterarStatusUsuario(db, admin.id, 'INATIVO'), /administrador ativo/);
+  assert.throws(() => acesso.atualizarUsuario(db, admin.id, { perfil: 'PLANEJADOR_MASTER' }), /administrador ativo/);
+  acesso.criarUsuario(db, { login: 'ti@coop.com.br', nome: 'TI', perfil: 'ADMINISTRADOR' });
+  assert.equal(acesso.alterarStatusUsuario(db, admin.id, 'INATIVO').status, 'INATIVO');
+
+  // Filiais recriadas pela recarga de exemplo: os vínculos dos usuários de exemplo são refeitos.
+  popularSeed(db);
+  garantirUsuariosExemplo(db);
+  assert.deepEqual(usuario(db, 'agencia.0101@exemplo.coop').filiais, [idFilial(db, '0101')]);
+});
+
+// ---------------------------------------------------------------- id_token
+
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const EMISSOR = 'https://login.microsoftonline.com/tenant-teste/v2.0';
+
+function assinar(declaracoes, chave = privateKey, alg = 'RS256') {
+  const parte = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const conteudo = `${parte({ alg, kid: 'k1', typ: 'JWT' })}.${parte(declaracoes)}`;
+  return `${conteudo}.${crypto.sign('RSA-SHA256', Buffer.from(conteudo), chave).toString('base64url')}`;
+}
+
+function declaracoes(extra = {}) {
+  const agora = Math.floor(Date.now() / 1000);
+  return { iss: EMISSOR, aud: 'cliente-teste', tid: 'tenant-teste', oid: 'oid-1', nonce: 'n1', iat: agora, nbf: agora, exp: agora + 3600, preferred_username: 'maria@coop.com.br', name: 'Maria Silva', ...extra };
+}
+
+const opcoesToken = { obterChave: async () => publicKey, emissor: EMISSOR, clientId: 'cliente-teste', tenantId: 'tenant-teste', nonce: 'n1' };
+
+test('id_token: aceita o token íntegro e recusa assinatura, audiência, locatário, nonce e validade incorretos', async () => {
+  assert.equal((await validarIdToken(assinar(declaracoes()), opcoesToken)).oid, 'oid-1');
+  const outraChave = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey;
+  const casos = [
+    [assinar(declaracoes(), outraChave), /Assinatura/],
+    [assinar(declaracoes({ aud: 'outro-app' })), /não foi emitido para esta aplicação/],
+    [assinar(declaracoes({ tid: 'outro-tenant' })), /outro locatário/],
+    [assinar(declaracoes({ iss: 'https://login.microsoftonline.com/outro/v2.0' })), /Emissor/],
+    [assinar(declaracoes({ nonce: 'n2' })), /nonce/],
+    [assinar(declaracoes({ exp: Math.floor(Date.now() / 1000) - 3600 })), /expirou/],
+    [assinar(declaracoes({ oid: undefined })), /oid/],
+    [assinar(declaracoes(), privateKey, 'none'), /Algoritmo/],
+    ['abc.def', /malformado/],
+  ];
+  for (const [token, erro] of casos) await assert.rejects(validarIdToken(token, opcoesToken), erro);
+  // Payload adulterado mantendo a assinatura original.
+  const [h, , a] = assinar(declaracoes()).split('.');
+  const adulterado = `${h}.${Buffer.from(JSON.stringify(declaracoes({ preferred_username: 'admin@coop.com.br' }))).toString('base64url')}.${a}`;
+  await assert.rejects(validarIdToken(adulterado, opcoesToken), /Assinatura/);
+});
+
+// ---------------------------------------------------------------- HTTP
+
+async function subirServidor(db, opcoesAuth, cliente = null) {
+  const auth = criarAutenticacao(db, opcoesAuth, { cliente, log: () => {} });
+  const api = criarApi(db, { auth });
+  const servidor = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (await auth.tratar(req, res, url)) return;
+    if (await api(req, res, url)) return;
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => servidor.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${servidor.address().port}`;
+  const chamar = async (metodo, caminho, { cookie = '', corpo, semCabecalho = false } = {}) => {
+    const resposta = await fetch(base + caminho, {
+      method: metodo, redirect: 'manual',
+      headers: { cookie, ...(semCabecalho ? {} : { 'X-Metas-Requisicao': '1' }), ...(corpo ? { 'Content-Type': 'application/json' } : {}) },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+    const texto = await resposta.text();
+    let dados = texto;
+    try { dados = JSON.parse(texto); } catch { /* HTML */ }
+    return { status: resposta.status, dados, cookies: resposta.headers.getSetCookie(), location: resposta.headers.get('location') };
+  };
+  return { chamar, base, fechar: () => new Promise((r) => servidor.close(r)) };
+}
+
+const cookieDe = (cookies, nome) => cookies.map((c) => c.split(';')[0]).find((c) => c.startsWith(`${nome}=`));
+
+async function entrarSimulado(srv, db, login) {
+  const id = db.prepare('SELECT id FROM usuarios WHERE login = ?').get(login).id;
+  const resposta = await fetch(`${srv.base}/auth/simular`, {
+    method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `usuario_id=${id}`,
+  });
+  assert.equal(resposta.status, 302);
+  return cookieDe(resposta.headers.getSetCookie(), 'metas_sessao');
+}
+
+test('rotas: sessão obrigatória, CSRF, escopo por filial do planejador agência e bloqueios do master', async () => {
+  const db = novoBanco();
+  const srv = await subirServidor(db, { modo: 'simulado' });
+  try {
+    const [f1, f2] = [idFilial(db, '0101'), idFilial(db, '0102')];
+    assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`)).status, 401);
+    assert.equal((await srv.chamar('GET', '/api/saude')).status, 200);
+
+    const agencia = await entrarSimulado(srv, db, 'agencia.0101@exemplo.coop');
+    const sessao = await srv.chamar('GET', '/api/sessao', { cookie: agencia });
+    assert.equal(sessao.dados.usuario.perfil, 'PLANEJADOR_AGENCIA');
+    assert.ok(!sessao.dados.permissoes.includes('cadastros.ver'));
+    assert.deepEqual((await srv.chamar('GET', '/api/mesa/filiais', { cookie: agencia })).dados.map((f) => f.codigo_filial), ['0101']);
+    assert.deepEqual((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: agencia })).dados.map((f) => f.filial.codigo_filial), ['0101']);
+    assert.equal((await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f2}`, { cookie: agencia })).status, 403);
+    assert.equal((await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f1}`, { cookie: agencia })).status, 200);
+    assert.equal((await srv.chamar('GET', '/api/cad/filiais', { cookie: agencia })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/ciclos', { cookie: agencia, corpo: { ano: 2030 } })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f2 } })).status, 403);
+    // Sem o cabeçalho anti-CSRF, nenhuma alteração passa.
+    assert.equal((await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 }, semCabecalho: true })).status, 403);
+    const homologada = await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } });
+    assert.equal(homologada.status, 200);
+    assert.equal(homologada.dados.homologacao.homologado_por, 'agencia.0101@exemplo.coop');
+    assert.equal((await srv.chamar('POST', '/api/mesa/reabrir', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } })).status, 403);
+
+    const master = await entrarSimulado(srv, db, 'master@exemplo.coop');
+    assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: master })).dados.length, 2);
+    const resumo2 = await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f2}`, { cookie: master });
+    const par = resumo2.dados.pares[0];
+    const dist = await srv.chamar('GET', `/api/mesa/distribuicao?ano=${ANO}&filial_id=${f2}&segmento_id=${par.segmento_id}&produto_id=${par.produto_id}`, { cookie: master });
+    assert.equal((await srv.chamar('PUT', `/api/mesa/distribuicao/${dist.dados.id}`, { cookie: master, corpo: { itens: [] } })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/mesa/reabrir', { cookie: master, corpo: { ano: ANO, filial_id: f1 } })).status, 200);
+    assert.equal((await srv.chamar('GET', '/api/usuarios', { cookie: master })).status, 403);
+
+    // Usuário inativado perde a sessão imediatamente.
+    acesso.alterarStatusUsuario(db, usuario(db, 'agencia.0101@exemplo.coop').id, 'INATIVO');
+    assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: agencia })).status, 401);
+
+    const acoes = db.prepare('SELECT acao FROM auditoria').all().map((a) => a.acao);
+    assert.ok(acoes.includes('LOGIN') && acoes.includes('ACESSO_NEGADO') && acoes.includes('POST /api/mesa/homologar'));
+  } finally {
+    await srv.fechar();
+  }
+});
+
+test('login pelo Entra ID: vincula o oid no primeiro acesso, recusa usuário não cadastrado e state forjado', async () => {
+  const db = novoBanco();
+  acesso.criarUsuario(db, { login: 'maria@coop.com.br', nome: 'maria@coop.com.br', perfil: 'PLANEJADOR_MASTER' });
+  let proximas = {};
+  const cliente = {
+    async iniciar() {
+      const tentativa = { state: crypto.randomUUID(), nonce: 'n1', verificador: 'v' };
+      return { url: `https://login.microsoftonline.com/fake?state=${tentativa.state}`, tentativa };
+    },
+    async concluir(codigo) { return proximas[codigo]; },
+    async urlSaida(retorno) { return `https://login.microsoftonline.com/logout?post_logout_redirect_uri=${encodeURIComponent(retorno)}`; },
+  };
+  const srv = await subirServidor(db, { modo: 'entra', urlPublica: 'https://metas.coop.local' }, cliente);
+  const login = async (codigo, { trocarState = false } = {}) => {
+    const inicio = await srv.chamar('GET', '/auth/login');
+    assert.equal(inicio.status, 302);
+    const state = new URL(inicio.location).searchParams.get('state');
+    const cookieLogin = cookieDe(inicio.cookies, 'metas_login');
+    return srv.chamar('GET', `/auth/retorno?code=${codigo}&state=${trocarState ? 'forjado' : state}`, { cookie: cookieLogin });
+  };
+  try {
+    proximas = {
+      c1: { oid: 'oid-maria', preferred_username: 'Maria@Coop.com.br', name: 'Maria Silva' },
+      c2: { oid: 'oid-joao', preferred_username: 'joao@coop.com.br' },
+      c3: { oid: 'oid-maria', preferred_username: 'maria.nova@coop.com.br' },
+    };
+    const ok = await login('c1');
+    assert.equal(ok.status, 302);
+    const sessao = cookieDe(ok.cookies, 'metas_sessao');
+    assert.ok(ok.cookies.find((c) => c.startsWith('metas_sessao=')).includes('Secure'));
+    const maria = usuario(db, 'maria@coop.com.br');
+    assert.equal(maria.entra_oid, 'oid-maria');
+    assert.equal(maria.nome, 'Maria Silva');
+    assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: sessao })).dados.usuario.perfil, 'PLANEJADOR_MASTER');
+
+    // UPN alterado no Entra ID: o oid continua identificando a mesma pessoa.
+    assert.equal((await login('c3')).status, 302);
+    assert.equal((await login('c2')).status, 403);
+    assert.equal((await login('c1', { trocarState: true })).status, 400);
+
+    const saida = await srv.chamar('POST', '/api/sessao/sair', { cookie: sessao });
+    assert.match(saida.dados.redirecionar, /logout\?post_logout_redirect_uri=https%3A%2F%2Fmetas\.coop\.local%2F/);
+    assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: sessao })).status, 401);
+
+    // Conta recriada no Entra ID: o administrador desfaz o vínculo e o próximo acesso vincula o novo oid.
+    proximas.c4 = { oid: 'oid-maria-nova', preferred_username: 'maria@coop.com.br' };
+    assert.equal((await login('c4')).status, 403);
+    assert.equal(acesso.atualizarUsuario(db, maria.id, { desvincular: true }).entra_oid, null);
+    assert.equal((await login('c4')).status, 302);
+    assert.equal(usuario(db, 'maria@coop.com.br').entra_oid, 'oid-maria-nova');
+    const negados = db.prepare("SELECT usuario FROM auditoria WHERE acao = 'LOGIN_NEGADO'").all().map((a) => a.usuario);
+    assert.ok(negados.includes('joao@coop.com.br'));
+  } finally {
+    await srv.fechar();
+  }
+});

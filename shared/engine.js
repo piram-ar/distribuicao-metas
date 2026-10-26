@@ -1,0 +1,161 @@
+// Motor de sugestão e regras de consistência da distribuição de metas.
+// Compartilhado entre servidor (Node) e navegador, sem dependências: a Mesa de
+// Distribuição valida em tempo real com exatamente a mesma regra que o servidor.
+// Valores são inteiros escalados por 100 (ver numeros.js); pesos são floats e só
+// decidem proporções — as somas fecham sempre por Largest Remainder em inteiros.
+
+export const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+// Granularidade mínima de distribuição: quantidade só aceita unidades inteiras.
+export function passoDaUnidade(unidade) {
+  return unidade === 'QUANTIDADE' ? 100 : 1;
+}
+
+export const soma = (valores) => valores.reduce((a, b) => a + b, 0);
+const positivo = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
+
+function normalizar(valores) {
+  const pos = valores.map(positivo);
+  const total = soma(pos);
+  return total > 0 ? pos.map((v) => v / total) : null;
+}
+
+export function somarAnoMes(anoMes, deltaMeses) {
+  const [ano, mes] = anoMes.split('-').map(Number);
+  const t = ano * 12 + (mes - 1) + deltaMeses;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`;
+}
+
+// Reparte `total` proporcionalmente a `pesos` em múltiplos de `passo`, garantindo
+// que a soma seja exatamente `total` (Largest Remainder / método de Hamilton).
+// Pesos negativos ou inválidos contam como zero; todos zero → partes iguais.
+// Se `total` não for múltiplo de `passo`, a sobra vai para o item de maior peso.
+export function largestRemainder(total, pesos, passo = 1) {
+  const n = pesos.length;
+  if (n === 0) return [];
+  const sinal = total < 0 ? -1 : 1;
+  const abs = Math.abs(total);
+  const blocos = Math.floor(abs / passo);
+  const sobra = abs - blocos * passo;
+
+  let w = pesos.map(positivo);
+  let somaPesos = soma(w);
+  if (somaPesos === 0) { w = w.map(() => 1); somaPesos = n; }
+
+  const cotas = w.map((x) => (blocos * x) / somaPesos);
+  const partes = cotas.map(Math.floor);
+  const ordem = cotas
+    .map((c, i) => ({ i, fracao: c - Math.floor(c), peso: w[i] }))
+    .sort((a, b) => b.fracao - a.fracao || b.peso - a.peso || a.i - b.i);
+
+  let falta = blocos - soma(partes);
+  for (let k = 0; falta > 0; k++, falta--) partes[ordem[k % n].i] += 1;
+  for (let k = n - 1; falta < 0; k--) {
+    const i = ordem[((k % n) + n) % n].i;
+    if (partes[i] > 0) { partes[i] -= 1; falta++; }
+  }
+
+  const resultado = partes.map((b) => sinal * b * passo);
+  if (sobra) resultado[ordem.reduce((m, o) => (o.peso > w[m] ? o.i : m), ordem[0].i)] += sinal * sobra;
+  return resultado;
+}
+
+// Índice ponderado de cada carteira: S_i = H_i·peso_historico + P_i·peso_tamanho,
+// normalizado para somar 1. H = participação histórica no produto; P = participação
+// na posição atual (média entre associados e volume, descontada a inadimplência).
+// Sem histórico (ou sem posição), o peso daquele componente é redistribuído ao outro.
+export function calcularShares(carteiras, pesoHistorico, pesoTamanho) {
+  const n = carteiras.length;
+  if (n === 0) return { shares: [], semHistorico: true, semPosicao: true, pesosEfetivos: { historico: 0, tamanho: 0 } };
+
+  const H = normalizar(carteiras.map((c) => c.historico));
+  const Q = normalizar(carteiras.map((c) => c.associados));
+  const V = normalizar(carteiras.map((c) => c.volume));
+  let base = Q && V ? Q.map((q, i) => (q + V[i]) / 2) : Q || V;
+  if (base) base = base.map((p, i) => p * (1 - Math.min(Math.max(carteiras[i].inadimplencia || 0, 0), 1)));
+  const P = base ? normalizar(base) : null;
+
+  const wh = H ? positivo(pesoHistorico) : 0;
+  const wp = P ? positivo(pesoTamanho) : 0;
+  let S = wh + wp > 0 ? normalizar(carteiras.map((_, i) => (H ? H[i] * wh : 0) + (P ? P[i] * wp : 0))) : null;
+  if (!S) S = carteiras.map(() => 1 / n);
+
+  return {
+    shares: carteiras.map((_, i) => ({ H: H ? H[i] : 0, P: P ? P[i] : 0, S: S[i] })),
+    semHistorico: !H,
+    semPosicao: !P,
+    pesosEfetivos: wh + wp > 0 ? { historico: wh / (wh + wp), tamanho: wp / (wh + wp) } : { historico: 0, tamanho: 0 },
+  };
+}
+
+// Pesos sazonais W_m (somam 1) a partir da média histórica de cada mês do ano.
+export function calcularSazonalidade(mediasMensais, curva) {
+  const linear = new Array(12).fill(1 / 12);
+  if (curva === 'LINEAR') return { pesos: linear, origem: 'LINEAR' };
+  const pesos = normalizar(mediasMensais);
+  return pesos ? { pesos, origem: 'HISTORICA' } : { pesos: linear, origem: 'LINEAR_SEM_HISTORICO' };
+}
+
+// M_i,anual = M_anual·S_i e M_i,m = M_i,anual·W_m, ambos fechados por Largest Remainder.
+export function sugerirDistribuicao(metaAnual, shares, pesosMes, passo = 1) {
+  const anuais = largestRemainder(metaAnual, shares, passo);
+  return anuais.map((anual) => ({ anual, meses: largestRemainder(anual, pesosMes, passo) }));
+}
+
+// Faixa permitida pela alçada: sugerido ± floor(|sugerido|·limite), em múltiplos do passo.
+export function limitesAlcada(sugerido, limiteBp, passo = 1) {
+  const margem = Number((BigInt(Math.abs(sugerido)) * BigInt(limiteBp)) / 10000n);
+  return {
+    min: Math.ceil((sugerido - margem) / passo) * passo,
+    max: Math.floor((sugerido + margem) / passo) * passo,
+  };
+}
+
+// |ajustado − sugerido| / |sugerido| > limite, em aritmética inteira exata.
+export function violaLimite(ajustado, sugerido, limiteBp) {
+  if (sugerido === 0) return ajustado !== 0;
+  return BigInt(Math.abs(ajustado - sugerido)) * 10000n > BigInt(Math.abs(sugerido)) * BigInt(limiteBp);
+}
+
+export function variacaoPercentual(ajustado, sugerido) {
+  if (sugerido === 0) return ajustado === 0 ? 0 : Infinity;
+  return ((ajustado - sugerido) / Math.abs(sugerido)) * 100;
+}
+
+// Reparte a diferença (meta − total ajustado) entre as carteiras não travadas,
+// proporcionalmente à meta sugerida, sem ultrapassar a alçada de nenhuma delas.
+// Carteiras livres que já estão fora da alçada são trazidas de volta à faixa.
+// Retorna os novos anuais e o resíduo que não coube (0 quando fechou).
+export function redistribuir(itens, meta, limiteBp, passo = 1) {
+  const novos = itens.map((it) => it.ajustado);
+  const lim = itens.map((it) => limitesAlcada(it.sugerido, limiteBp, passo));
+  const livres = itens.map((_, i) => i).filter((i) => !itens[i].travado);
+  for (const i of livres) novos[i] = Math.min(Math.max(novos[i], lim[i].min), lim[i].max);
+
+  let delta = meta - soma(novos);
+  let ativos = livres;
+  for (let rodada = 0; rodada <= itens.length && delta !== 0; rodada++) {
+    const direcao = Math.sign(delta);
+    const folga = (i) => (direcao > 0 ? lim[i].max - novos[i] : novos[i] - lim[i].min);
+    ativos = ativos.filter((i) => folga(i) > 0);
+    if (!ativos.length) break;
+    const parcelas = largestRemainder(delta, ativos.map((i) => Math.max(Math.abs(itens[i].sugerido), passo)), passo);
+    let naoAlocado = 0;
+    ativos.forEach((i, k) => {
+      const aplicado = direcao * Math.min(Math.abs(parcelas[k]), folga(i));
+      novos[i] += aplicado;
+      naoAlocado += parcelas[k] - aplicado;
+    });
+    delta = naoAlocado;
+  }
+  return { ajustados: novos, residuo: delta };
+}
+
+// Novo total anual de uma carteira → meses, mantendo o desenho mensal atual
+// (ou a curva sazonal, se os meses estiverem zerados ou com sinais mistos).
+export function ajustarMeses(mesesAtuais, novoAnual, pesosMes, passo = 1) {
+  const atual = soma(mesesAtuais);
+  if (atual === novoAnual) return [...mesesAtuais];
+  const base = atual > 0 && mesesAtuais.every((v) => v >= 0) ? mesesAtuais : pesosMes;
+  return largestRemainder(novoAnual, base, passo);
+}

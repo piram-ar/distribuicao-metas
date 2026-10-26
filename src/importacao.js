@@ -1,0 +1,249 @@
+import { ErroNegocio } from './erros.js';
+import { transacao } from './db.js';
+import { parseCentavos, parseDecimal } from '../shared/numeros.js';
+
+export const LAYOUTS = {
+  metas: {
+    titulo: 'Metas Anuais da Matriz',
+    descricao: 'Meta anual Top-Down por Filial, Segmento e Produto. Substitui a meta existente da mesma chave.',
+    colunas: [
+      { nome: 'ano_ciclo', obrigatoria: true, exemplo: '2027' },
+      { nome: 'codigo_filial', obrigatoria: true, exemplo: '0101' },
+      { nome: 'codigo_segmento', obrigatoria: true, exemplo: 'PF-VAR' },
+      { nome: 'codigo_produto', obrigatoria: true, exemplo: 'CRED-PES' },
+      { nome: 'valor_meta_anual', obrigatoria: true, exemplo: '12.500.000,00' },
+    ],
+  },
+  historico: {
+    titulo: 'Histórico de Movimentação',
+    descricao: 'Realizado mensal por carteira e produto (12 a 24 meses). Para produtos de estoque, informe a variação líquida do mês.',
+    colunas: [
+      { nome: 'ano_mes', obrigatoria: true, exemplo: '2026-09' },
+      { nome: 'codigo_filial', obrigatoria: true, exemplo: '0101' },
+      { nome: 'codigo_carteira', obrigatoria: true, exemplo: 'C0101-01' },
+      { nome: 'codigo_produto', obrigatoria: true, exemplo: 'CRED-PES' },
+      { nome: 'valor_realizado', obrigatoria: true, exemplo: '412.380,55' },
+      { nome: 'quantidade_realizada', obrigatoria: false, exemplo: '37' },
+    ],
+  },
+  posicao: {
+    titulo: 'Posição Atual da Carteira',
+    descricao: 'Baseline de associados e volume por carteira. Usa-se a data-base mais recente de cada carteira.',
+    colunas: [
+      { nome: 'data_base', obrigatoria: true, exemplo: '2026-09-30' },
+      { nome: 'codigo_carteira', obrigatoria: true, exemplo: 'C0101-01' },
+      { nome: 'codigo_segmento', obrigatoria: true, exemplo: 'PF-VAR' },
+      { nome: 'qtd_associados', obrigatoria: true, exemplo: '1180' },
+      { nome: 'volume_carteira_atual', obrigatoria: true, exemplo: '22.400.000,00' },
+      { nome: 'indice_inadimplencia', obrigatoria: false, exemplo: '2,35' },
+    ],
+  },
+};
+
+const vazio = (v) => v === undefined || v === null || String(v).trim() === '';
+const chave = (v) => String(v ?? '').trim().toUpperCase();
+const dois = (n) => String(n).padStart(2, '0');
+
+export function parseAnoMes(valor) {
+  const s = String(valor).trim();
+  const montar = (ano, mes) => (Number(mes) >= 1 && Number(mes) <= 12 ? `${ano}-${dois(Number(mes))}` : null);
+  let m;
+  if ((m = s.match(/^(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?(?:[T ].*)?$/))) return montar(m[1], m[2]);
+  if ((m = s.match(/^(\d{1,2})[-/.](\d{4})$/))) return montar(m[2], m[1]);
+  if ((m = s.match(/^\d{1,2}[-/.](\d{1,2})[-/.](\d{4})$/))) return montar(m[2], m[1]);
+  if ((m = s.match(/^(\d{4})(\d{2})$/))) return montar(m[1], m[2]);
+  return null;
+}
+
+export function parseData(valor) {
+  const s = String(valor).trim();
+  let ano, mes, dia, m;
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/))) [ano, mes, dia] = [m[1], m[2], m[3]];
+  else if ((m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/))) [ano, mes, dia] = [m[3], m[2], m[1]];
+  else if (/^\d{5}$/.test(s)) {
+    // Número de série de data do Excel (dias desde 1899-12-30).
+    const d = new Date(Date.UTC(1899, 11, 30) + Number(s) * 86400000);
+    return d.toISOString().slice(0, 10);
+  } else return null;
+  const d = new Date(Date.UTC(Number(ano), Number(mes) - 1, Number(dia)));
+  if (d.getUTCFullYear() !== Number(ano) || d.getUTCMonth() !== Number(mes) - 1 || d.getUTCDate() !== Number(dia)) return null;
+  return `${ano}-${dois(mes)}-${dois(dia)}`;
+}
+
+function carregarReferencias(db) {
+  const porCodigo = (linhas, campo) => new Map(linhas.map((l) => [chave(l[campo]), l]));
+  return {
+    filiais: porCodigo(db.prepare('SELECT * FROM filiais').all(), 'codigo_filial'),
+    segmentos: porCodigo(db.prepare('SELECT * FROM segmentos').all(), 'codigo'),
+    produtos: porCodigo(db.prepare('SELECT * FROM produtos').all(), 'codigo'),
+    carteiras: porCodigo(db.prepare(`SELECT c.*, g.filial_id, f.codigo_filial, s.codigo AS segmento_codigo FROM carteiras c
+      JOIN grupos_carteira g ON g.id = c.grupo_carteira_id JOIN filiais f ON f.id = g.filial_id
+      JOIN segmentos s ON s.id = c.segmento_id`).all(), 'codigo_carteira'),
+    ciclos: new Set(db.prepare('SELECT ano FROM ciclos').all().map((c) => c.ano)),
+    homologadas: new Set(db.prepare('SELECT ano_ciclo, filial_id FROM homologacoes').all().map((h) => `${h.ano_ciclo}|${h.filial_id}`)),
+    paresComCarteira: new Set(db.prepare(`SELECT DISTINCT g.filial_id, c.segmento_id FROM carteiras c
+      JOIN grupos_carteira g ON g.id = c.grupo_carteira_id WHERE c.status = 'ATIVO'`).all().map((p) => `${p.filial_id}|${p.segmento_id}`)),
+  };
+}
+
+function referencia(mapa, valor, coluna, rotulo, erro, aviso) {
+  const reg = mapa.get(chave(valor));
+  if (!reg) erro(coluna, `${rotulo} "${String(valor).trim()}" não cadastrado(a).`);
+  else if (reg.status === 'INATIVO') aviso(`${rotulo} ${String(valor).trim()} está inativo(a).`);
+  return reg;
+}
+
+const VALIDADORES = {
+  metas(b, ref, erro, aviso) {
+    const ano = Number(String(b.ano_ciclo).trim());
+    if (!Number.isInteger(ano) || ano < 2000 || ano > 2100) erro('ano_ciclo', 'Ano inválido (esperado AAAA).');
+    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Filial', erro, aviso);
+    const segmento = referencia(ref.segmentos, b.codigo_segmento, 'codigo_segmento', 'Segmento', erro, aviso);
+    const produto = referencia(ref.produtos, b.codigo_produto, 'codigo_produto', 'Produto', erro, aviso);
+    const valor = parseCentavos(b.valor_meta_anual);
+    if (valor === null) erro('valor_meta_anual', 'Valor numérico inválido.');
+    else if (produto) {
+      if (produto.unidade_medida === 'QUANTIDADE' && valor % 100 !== 0) erro('valor_meta_anual', 'Produto medido em quantidade: informe um número inteiro.');
+      if (produto.natureza_meta === 'FLUXO_PRODUCAO' && valor < 0) erro('valor_meta_anual', 'Meta de fluxo/produção não pode ser negativa.');
+    }
+    if (filial && ref.homologadas.has(`${ano}|${filial.id}`)) erro('codigo_filial', `Distribuição da filial já homologada em ${ano}. Reabra a filial antes de reimportar.`);
+    if (filial && segmento && !ref.paresComCarteira.has(`${filial.id}|${segmento.id}`)) aviso('Não há carteiras ativas deste segmento na filial: a meta não poderá ser distribuída.');
+    if (Number.isInteger(ano) && !ref.ciclos.has(ano)) aviso(`Ciclo ${ano} não existe e será criado com os parâmetros padrão.`);
+    return {
+      chave: `${ano}|${filial?.id}|${segmento?.id}|${produto?.id}`,
+      ano, filial_id: filial?.id, segmento_id: segmento?.id, produto_id: produto?.id, valor,
+    };
+  },
+
+  historico(b, ref, erro, aviso) {
+    const anoMes = parseAnoMes(b.ano_mes);
+    if (!anoMes) erro('ano_mes', 'Formato inválido (esperado AAAA-MM).');
+    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Filial', erro, aviso);
+    const carteira = referencia(ref.carteiras, b.codigo_carteira, 'codigo_carteira', 'Carteira', erro, aviso);
+    const produto = referencia(ref.produtos, b.codigo_produto, 'codigo_produto', 'Produto', erro, aviso);
+    if (filial && carteira && carteira.filial_id !== filial.id) erro('codigo_carteira', `A carteira pertence à filial ${carteira.codigo_filial}.`);
+    const valor = parseCentavos(b.valor_realizado);
+    if (valor === null) erro('valor_realizado', 'Valor numérico inválido.');
+    const quantidade = vazio(b.quantidade_realizada) ? 0 : parseCentavos(b.quantidade_realizada);
+    if (quantidade === null) erro('quantidade_realizada', 'Quantidade numérica inválida.');
+    return {
+      chave: `${anoMes}|${carteira?.id}|${produto?.id}`,
+      ano_mes: anoMes, filial_id: filial?.id, carteira_id: carteira?.id, produto_id: produto?.id, valor, quantidade,
+    };
+  },
+
+  posicao(b, ref, erro, aviso) {
+    const dataBase = parseData(b.data_base);
+    if (!dataBase) erro('data_base', 'Data inválida (esperado AAAA-MM-DD ou DD/MM/AAAA).');
+    const carteira = referencia(ref.carteiras, b.codigo_carteira, 'codigo_carteira', 'Carteira', erro, aviso);
+    const segmento = referencia(ref.segmentos, b.codigo_segmento, 'codigo_segmento', 'Segmento', erro, aviso);
+    if (carteira && segmento && carteira.segmento_id !== segmento.id) erro('codigo_segmento', `O segmento da carteira no cadastro é ${carteira.segmento_codigo}.`);
+    const qtd = parseCentavos(b.qtd_associados);
+    if (qtd === null || qtd < 0 || qtd % 100 !== 0) erro('qtd_associados', 'Informe um número inteiro não negativo.');
+    const volume = parseCentavos(b.volume_carteira_atual);
+    if (volume === null) erro('volume_carteira_atual', 'Valor numérico inválido.');
+    let inadimplencia = null;
+    if (!vazio(b.indice_inadimplencia)) {
+      inadimplencia = parseDecimal(b.indice_inadimplencia);
+      // Aceita fração (0,0235) ou percentual (2,35 ou "2,35%").
+      if (inadimplencia !== null && (inadimplencia > 1 || String(b.indice_inadimplencia).includes('%'))) inadimplencia /= 100;
+      if (inadimplencia === null || inadimplencia < 0 || inadimplencia > 1) erro('indice_inadimplencia', 'Índice inválido (use 0 a 100%).');
+    }
+    return {
+      chave: `${dataBase}|${carteira?.id}`,
+      data_base: dataBase, carteira_id: carteira?.id, segmento_id: segmento?.id,
+      qtd: qtd === null ? null : qtd / 100, volume, inadimplencia,
+    };
+  },
+};
+
+const GRAVADORES = {
+  metas(db, registros) {
+    const criarCiclo = db.prepare('INSERT OR IGNORE INTO ciclos (ano, atualizado_em) VALUES (?, ?)');
+    for (const ano of new Set(registros.map((r) => r.ano))) criarCiclo.run(ano, new Date().toISOString());
+    const gravar = db.prepare(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (ano_ciclo, filial_id, segmento_id, produto_id)
+      DO UPDATE SET valor_meta_anual = excluded.valor_meta_anual, importado_em = excluded.importado_em`);
+    const quando = new Date().toISOString();
+    for (const r of registros) gravar.run(r.ano, r.filial_id, r.segmento_id, r.produto_id, r.valor, quando);
+  },
+  historico(db, registros) {
+    const gravar = db.prepare(`INSERT INTO historico_movimentacao (ano_mes, filial_id, carteira_id, produto_id, valor_realizado, quantidade_realizada)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (ano_mes, carteira_id, produto_id)
+      DO UPDATE SET filial_id = excluded.filial_id, valor_realizado = excluded.valor_realizado, quantidade_realizada = excluded.quantidade_realizada`);
+    for (const r of registros) gravar.run(r.ano_mes, r.filial_id, r.carteira_id, r.produto_id, r.valor, r.quantidade);
+  },
+  posicao(db, registros) {
+    const gravar = db.prepare(`INSERT INTO posicao_carteira (data_base, carteira_id, segmento_id, qtd_associados, volume_carteira_atual, indice_inadimplencia)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (data_base, carteira_id)
+      DO UPDATE SET segmento_id = excluded.segmento_id, qtd_associados = excluded.qtd_associados,
+        volume_carteira_atual = excluded.volume_carteira_atual, indice_inadimplencia = excluded.indice_inadimplencia`);
+    // A posição mais recente também atualiza o cadastro da carteira.
+    const sincronizar = db.prepare(`UPDATE carteiras SET qtd_associados_ativos = ? WHERE id = ?
+      AND NOT EXISTS (SELECT 1 FROM posicao_carteira WHERE carteira_id = ? AND data_base > ?)`);
+    for (const r of registros) {
+      gravar.run(r.data_base, r.carteira_id, r.segmento_id, r.qtd, r.volume, r.inadimplencia);
+      sincronizar.run(r.qtd, r.carteira_id, r.carteira_id, r.data_base);
+    }
+  },
+};
+
+// Valida as linhas (já mapeadas para as colunas do layout) e, fora do modo
+// simulação, grava as válidas em uma transação e registra o log da carga.
+export function importar(db, tipo, linhas, { simular = true, arquivo = null, usuario = null } = {}) {
+  const layout = LAYOUTS[tipo];
+  if (!layout) throw new ErroNegocio(404, `Tipo de carga "${tipo}" desconhecido.`);
+  if (!Array.isArray(linhas) || !linhas.length) throw new ErroNegocio(400, 'Nenhuma linha recebida.');
+  if (linhas.length > 200000) throw new ErroNegocio(413, 'Arquivo muito grande (máximo de 200.000 linhas).');
+
+  const ref = carregarReferencias(db);
+  const erros = [];
+  const avisos = [];
+  const validas = new Map();
+  let linhasComErro = 0;
+
+  linhas.forEach((bruta, indice) => {
+    const linha = bruta._linha ?? indice + 2;
+    const errosLinha = [];
+    const erro = (coluna, mensagem) => errosLinha.push({ linha, coluna, valor: String(bruta[coluna] ?? ''), mensagem });
+    const aviso = (mensagem) => avisos.push({ linha, mensagem });
+    for (const col of layout.colunas) if (col.obrigatoria && vazio(bruta[col.nome])) erro(col.nome, 'Campo obrigatório vazio.');
+    const registro = errosLinha.length ? null : VALIDADORES[tipo](bruta, ref, erro, aviso);
+    if (errosLinha.length) { linhasComErro++; erros.push(...errosLinha); return; }
+    const anterior = validas.get(registro.chave);
+    if (anterior) aviso(`Mesma chave da linha ${anterior.linha}; prevalece esta linha.`);
+    validas.set(registro.chave, { ...registro, linha });
+  });
+
+  let importadas = 0;
+  if (!simular && validas.size) {
+    transacao(db, () => {
+      GRAVADORES[tipo](db, [...validas.values()]);
+      db.prepare(`INSERT INTO import_logs (tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, erros_json, avisos_json, usuario)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(tipo, arquivo, new Date().toISOString(), linhas.length, validas.size, linhasComErro,
+          JSON.stringify(erros.slice(0, 5000)), JSON.stringify(avisos.slice(0, 5000)), usuario);
+    });
+    importadas = validas.size;
+  }
+
+  return {
+    tipo, simulacao: simular, total: linhas.length, validas: validas.size, importadas,
+    linhas_com_erro: linhasComErro, total_erros: erros.length, total_avisos: avisos.length,
+    erros: erros.slice(0, 1000), avisos: avisos.slice(0, 500),
+  };
+}
+
+export function listarLogs(db) {
+  return db.prepare(`SELECT id, tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, usuario
+    FROM import_logs ORDER BY id DESC LIMIT 100`).all();
+}
+
+export function obterLog(db, id) {
+  const log = db.prepare('SELECT * FROM import_logs WHERE id = ?').get(id);
+  if (!log) throw new ErroNegocio(404, 'Log não encontrado.');
+  return { ...log, erros: JSON.parse(log.erros_json), avisos: JSON.parse(log.avisos_json) };
+}
