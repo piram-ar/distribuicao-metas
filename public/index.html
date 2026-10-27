@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Distribuição de Metas</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f6b5c'/><path d='M8 22h4v-6H8zm6 0h4V10h-4zm6 0h4v-9h-4z' fill='white'/></svg>">
+  <script src="/js/tema.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -20,11 +21,20 @@
       <a href="#/parametros" data-tela="parametros">Parâmetros do ciclo</a>
       <a href="#/importacao" data-tela="importacao">Importação de dados</a>
       <a href="#/cadastros" data-tela="cadastros">Cadastros</a>
+      <a href="#/exportacao" data-tela="exportacao">Exportar para Power BI</a>
       <a href="#/usuarios" data-tela="usuarios">Usuários e acessos</a>
     </nav>
     <div class="ciclo-seletor">
       <label for="ciclo">Ciclo de metas</label>
       <select id="ciclo"></select>
+    </div>
+    <div class="tema-seletor">
+      <label for="tema">Aparência</label>
+      <select id="tema">
+        <option value="sistema">Padrão do sistema</option>
+        <option value="claro">Claro</option>
+        <option value="escuro">Escuro</option>
+      </select>
     </div>
     <div class="usuario-sessao" id="usuario"></div>
   </aside>

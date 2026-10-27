@@ -1,5 +1,7 @@
 import { ENTIDADES, layoutCadastro } from './entidades.js';
 import { ErroNegocio } from './erros.js';
+import { transacao } from './db.js';
+import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo } from './vinculos.js';
 import { parseCentavos } from '../shared/numeros.js';
 
 function definicao(nome) {
@@ -9,11 +11,12 @@ function definicao(nome) {
 }
 
 const vazio = (v) => v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+const persistidos = (def) => def.campos.filter((c) => !c.virtual);
 
 function normalizarRegistro(db, def, entrada) {
   const registro = {};
   const erros = [];
-  for (const campo of def.campos) {
+  for (const campo of persistidos(def)) {
     let valor = entrada[campo.nome];
     if (vazio(valor)) {
       if (campo.padrao !== undefined) registro[campo.nome] = campo.padrao;
@@ -54,36 +57,57 @@ function normalizarRegistro(db, def, entrada) {
   return registro;
 }
 
-// Regras de consistência entre cadastros, além das chaves estrangeiras.
+const ativo = (db, tabela, id) => db.prepare(`SELECT status FROM ${tabela} WHERE id = ?`).get(id)?.status === 'ATIVO';
+
+// Regras de consistência entre cadastros, além das chaves estrangeiras. `atual` = registro antes da alteração.
+// A hierarquia é agência → segmento → grupo de carteira → carteira; o gerente de negócios atua no grupo.
 const REGRAS = {
-  carteiras(db, reg) {
-    const grupo = db.prepare('SELECT filial_id, segmento_id FROM grupos_carteira WHERE id = ?').get(reg.grupo_carteira_id);
-    const gerente = db.prepare('SELECT filial_id FROM gerentes WHERE id = ?').get(reg.gerente_id);
-    if (grupo.filial_id !== gerente.filial_id) throw new ErroNegocio(422, 'O gerente pertence a uma filial diferente da filial do grupo de carteira.');
-    if (grupo.segmento_id && grupo.segmento_id !== reg.segmento_id) throw new ErroNegocio(422, 'O segmento da carteira difere do segmento definido no grupo de carteira.');
+  carteiras(db, reg, atual) {
+    if (!reg.grupo_carteira_id) return;
+    const grupo = db.prepare('SELECT * FROM grupos_carteira WHERE id = ?').get(reg.grupo_carteira_id);
+    if (grupo.filial_id !== reg.filial_id) throw new ErroNegocio(422, 'O grupo de carteira pertence a outra agência.');
+    if (grupo.segmento_id && grupo.segmento_id !== reg.segmento_id) throw new ErroNegocio(422, 'O segmento da carteira difere do segmento do grupo de carteira.');
+    if (grupo.status !== 'ATIVO' && atual?.grupo_carteira_id !== grupo.id) throw new ErroNegocio(422, 'O grupo de carteira está inativo.');
   },
-  gerentes(db, reg, id) {
-    if (!id) return;
-    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM carteiras c JOIN grupos_carteira g ON g.id = c.grupo_carteira_id
-      WHERE c.gerente_id = ? AND g.filial_id <> ?`).get(id, reg.filial_id);
-    if (n) throw new ErroNegocio(422, `O gerente possui ${n} carteira(s) em grupos de outra filial. Transfira-as antes de mudar a filial.`);
-  },
-  grupos_carteira(db, reg, id) {
-    if (!id) return;
-    const { n } = db.prepare(`SELECT COUNT(*) AS n FROM carteiras c JOIN gerentes ge ON ge.id = c.gerente_id
-      WHERE c.grupo_carteira_id = ? AND ge.filial_id <> ?`).get(id, reg.filial_id);
-    if (n) throw new ErroNegocio(422, `O grupo possui ${n} carteira(s) de gerentes de outra filial.`);
-    if (reg.segmento_id) {
-      const { m } = db.prepare('SELECT COUNT(*) AS m FROM carteiras WHERE grupo_carteira_id = ? AND segmento_id <> ?').get(id, reg.segmento_id);
-      if (m) throw new ErroNegocio(422, `O grupo possui ${m} carteira(s) de outro segmento.`);
+  grupos_carteira(db, reg, atual) {
+    if (reg.gerente_id) {
+      const gerente = db.prepare('SELECT * FROM gerentes WHERE id = ?').get(reg.gerente_id);
+      if (gerente.filial_id !== reg.filial_id) throw new ErroNegocio(422, 'O gerente de negócios pertence a outra agência.');
+      if (gerente.status !== 'ATIVO' && atual?.gerente_id !== gerente.id) throw new ErroNegocio(422, 'O gerente de negócios está inativo.');
     }
+    if (!atual) return;
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ? AND (filial_id <> ? OR segmento_id <> ?)')
+      .get(atual.id, reg.filial_id, reg.segmento_id);
+    if (n) throw new ErroNegocio(422, `O grupo possui ${n} carteira(s) de outra agência ou segmento. Retire-as antes de mudar a agência ou o segmento.`);
   },
-  produtos(db, reg, id) {
-    if (!id) return;
-    const atual = db.prepare('SELECT unidade_medida, natureza_meta FROM produtos WHERE id = ?').get(id);
+  gerentes(db, reg, atual) {
+    if (!atual) return;
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM grupos_carteira WHERE gerente_id = ? AND filial_id <> ?').get(atual.id, reg.filial_id);
+    if (n) throw new ErroNegocio(422, `O gerente conduz ${n} grupo(s) de outra agência. Transfira os grupos antes de mudar a agência.`);
+  },
+  filiais(db, reg, atual) {
+    if (reg.grd_id && atual?.grd_id !== reg.grd_id && !ativo(db, 'grds', reg.grd_id)) throw new ErroNegocio(422, 'O GRD está inativo.');
+  },
+  produtos(db, reg, atual) {
     if (!atual || (atual.unidade_medida === reg.unidade_medida && atual.natureza_meta === reg.natureza_meta)) return;
-    const { n } = db.prepare('SELECT COUNT(*) AS n FROM metas_matriz WHERE produto_id = ?').get(id);
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM metas_matriz WHERE produto_id = ?').get(atual.id);
     if (n) throw new ErroNegocio(422, 'Unidade e natureza não podem mudar: o produto já possui metas cadastradas.');
+  },
+};
+
+// Inativação: quem ainda tem vínculos vigentes precisa entregá-los antes (desligamento, promoção).
+const ANTES_DE_INATIVAR = {
+  grds(db, id) {
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM filiais WHERE grd_id = ?').get(id);
+    if (n) throw new ErroNegocio(409, `O GRD ainda gere ${n} agência(s). Transfira as agências para outro GRD (botão "Agências") antes de inativar.`);
+  },
+  gerentes(db, id) {
+    const { n } = db.prepare("SELECT COUNT(*) AS n FROM grupos_carteira WHERE gerente_id = ? AND status = 'ATIVO'").get(id);
+    if (n) throw new ErroNegocio(409, `O gerente conduz ${n} grupo(s) de carteira. Indique o novo gerente em cada grupo antes de inativar.`);
+  },
+  grupos_carteira(db, id) {
+    const { n } = db.prepare('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?').get(id);
+    if (n) throw new ErroNegocio(409, `O grupo ainda contém ${n} carteira(s). Retire ou transfira as carteiras antes de inativar.`);
   },
 };
 
@@ -92,7 +116,7 @@ function traduzirErroSql(erro, def) {
   if (msg.includes('UNIQUE constraint failed')) {
     const colunas = msg.split(':')[1].split(',').map((s) => s.trim().split('.')[1]);
     const rotulos = colunas.map((c) => def.campos.find((f) => f.nome === c)?.rotulo || c).join(' + ');
-    return new ErroNegocio(409, `Já existe ${def.singular.toLowerCase()} com o mesmo valor em ${rotulos}.`);
+    return new ErroNegocio(409, `Já existe ${def.genero === 'a' ? 'uma' : 'um'} ${def.singular.toLowerCase()} com o mesmo valor em ${rotulos}.`);
   }
   if (msg.includes('FOREIGN KEY constraint failed')) {
     return new ErroNegocio(409, `Não é possível excluir: há ${def.vinculos} vinculados a este registro. Use a inativação.`);
@@ -101,44 +125,75 @@ function traduzirErroSql(erro, def) {
   return erro;
 }
 
+// Colunas calculadas (só leitura) por cadastro.
+const LISTAGENS = {
+  grupos_carteira: `SELECT g.*, (SELECT COUNT(*) FROM carteiras c WHERE c.grupo_carteira_id = g.id) AS qtd_carteiras
+    FROM grupos_carteira g ORDER BY g.id`,
+  grds: `SELECT r.*, (SELECT GROUP_CONCAT(f.codigo_filial, ', ') FROM (SELECT codigo_filial FROM filiais WHERE grd_id = r.id ORDER BY codigo_filial) f) AS agencias
+    FROM grds r ORDER BY r.id`,
+  gerentes: `SELECT ge.*, (SELECT GROUP_CONCAT(g.nome, ', ') FROM (SELECT nome FROM grupos_carteira WHERE gerente_id = ge.id AND status = 'ATIVO' ORDER BY nome) g) AS grupos
+    FROM gerentes ge ORDER BY ge.id`,
+};
+
 export function listar(db, nome) {
   definicao(nome);
-  return db.prepare(`SELECT * FROM ${nome} ORDER BY id`).all();
+  return db.prepare(LISTAGENS[nome] ?? `SELECT * FROM ${nome} ORDER BY id`).all();
 }
 
-export function criar(db, nome, entrada) {
+// Após gravar: registra as trocas de vínculo no histórico e aplica extras do formulário
+// (a lista de carteiras do grupo).
+function aposGravar(db, nome, def, id, reg, entrada, { usuario }) {
+  const inicio = lerVigencia(entrada.vigencia);
+  for (const campo of def.campos.filter((c) => c.vinculo)) {
+    registrarVinculo(db, campo.vinculo, id, reg[campo.nome], { inicio, usuario });
+  }
+  if (nome === 'grupos_carteira' && entrada.carteiras !== undefined) {
+    definirCarteirasDoGrupo(db, id, entrada.carteiras, { inicio, usuario });
+  }
+}
+
+export function criar(db, nome, entrada, { usuario = null } = {}) {
   const def = definicao(nome);
   const reg = normalizarRegistro(db, def, entrada);
   REGRAS[nome]?.(db, reg, null);
   const colunas = Object.keys(reg);
   try {
-    const { lastInsertRowid } = db.prepare(`INSERT INTO ${nome} (${colunas.join(', ')}) VALUES (${colunas.map(() => '?').join(', ')})`)
-      .run(...colunas.map((c) => reg[c]));
-    return db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(lastInsertRowid);
+    return transacao(db, () => {
+      const id = Number(db.prepare(`INSERT INTO ${nome} (${colunas.join(', ')}) VALUES (${colunas.map(() => '?').join(', ')})`)
+        .run(...colunas.map((c) => reg[c])).lastInsertRowid);
+      aposGravar(db, nome, def, id, reg, entrada, { usuario });
+      return db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(id);
+    });
   } catch (e) {
     throw traduzirErroSql(e, def);
   }
 }
 
-export function atualizar(db, nome, id, entrada) {
+export function atualizar(db, nome, id, entrada, { usuario = null } = {}) {
   const def = definicao(nome);
-  if (!db.prepare(`SELECT 1 FROM ${nome} WHERE id = ?`).get(id)) throw new ErroNegocio(404, `${def.singular} não encontrado(a).`);
+  const atual = db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(id);
+  if (!atual) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
   const reg = normalizarRegistro(db, def, entrada);
-  REGRAS[nome]?.(db, reg, id);
+  REGRAS[nome]?.(db, reg, atual);
+  if (reg.status === 'INATIVO' && atual.status === 'ATIVO') ANTES_DE_INATIVAR[nome]?.(db, id);
   const colunas = Object.keys(reg);
   try {
-    db.prepare(`UPDATE ${nome} SET ${colunas.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...colunas.map((c) => reg[c]), id);
+    return transacao(db, () => {
+      db.prepare(`UPDATE ${nome} SET ${colunas.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...colunas.map((c) => reg[c]), id);
+      aposGravar(db, nome, def, id, reg, entrada, { usuario });
+      return db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(id);
+    });
   } catch (e) {
     throw traduzirErroSql(e, def);
   }
-  return db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(id);
 }
 
 export function alterarStatus(db, nome, id, status) {
   const def = definicao(nome);
   if (!['ATIVO', 'INATIVO'].includes(status)) throw new ErroNegocio(422, 'Status inválido.');
-  const { changes } = db.prepare(`UPDATE ${nome} SET status = ? WHERE id = ?`).run(status, id);
-  if (!changes) throw new ErroNegocio(404, `${def.singular} não encontrado(a).`);
+  if (!db.prepare(`SELECT 1 FROM ${nome} WHERE id = ?`).get(id)) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
+  if (status === 'INATIVO') ANTES_DE_INATIVAR[nome]?.(db, id);
+  db.prepare(`UPDATE ${nome} SET status = ? WHERE id = ?`).run(status, id);
   return db.prepare(`SELECT * FROM ${nome} WHERE id = ?`).get(id);
 }
 
@@ -153,19 +208,19 @@ function converterCelula(db, campo, valor, linha) {
     case 'ref': {
       const alvo = ENTIDADES[campo.ref];
       let candidatos = db.prepare(`SELECT * FROM ${campo.ref} WHERE UPPER(TRIM(${alvo.codigo})) = UPPER(TRIM(?))`).all(String(valor));
-      // Grupos de carteira só têm nome único dentro da filial: desambigua pela filial do gerente.
-      if (candidatos.length > 1 && campo.ref === 'grupos_carteira' && linha.matricula_gerente) {
-        const gerente = db.prepare('SELECT filial_id FROM gerentes WHERE UPPER(TRIM(matricula)) = UPPER(TRIM(?))').get(String(linha.matricula_gerente));
-        if (gerente) candidatos = candidatos.filter((c) => c.filial_id === gerente.filial_id);
+      // Grupos de carteira só têm nome único dentro da agência: desambigua pela agência da linha.
+      if (candidatos.length > 1 && campo.ref === 'grupos_carteira' && linha.codigo_filial) {
+        const filial = db.prepare('SELECT id FROM filiais WHERE UPPER(TRIM(codigo_filial)) = UPPER(TRIM(?))').get(String(linha.codigo_filial));
+        if (filial) candidatos = candidatos.filter((c) => c.filial_id === filial.id);
       }
-      if (!candidatos.length) return { erro: `${alvo.singular} "${String(valor).trim()}" não cadastrado(a).` };
-      if (candidatos.length > 1) return { erro: `Há mais de um(a) ${alvo.singular.toLowerCase()} com o nome "${String(valor).trim()}".` };
+      if (!candidatos.length) return { erro: `${alvo.singular} "${String(valor).trim()}" não cadastrad${alvo.genero}.` };
+      if (candidatos.length > 1) return { erro: `Há mais de ${alvo.genero === 'a' ? 'uma' : 'um'} ${alvo.singular.toLowerCase()} com o nome "${String(valor).trim()}".` };
       return { valor: candidatos[0].id };
     }
     case 'enum': {
       const alvo = comparavel(valor);
       const opcao = Object.entries(campo.opcoes).find(([k, r]) => comparavel(k) === alvo || comparavel(r) === alvo);
-      return opcao ? { valor: opcao[0] } : { erro: `Valor inválido. Use: ${Object.keys(campo.opcoes).join(', ')}.` };
+      return opcao ? { valor: opcao[0] } : { erro: `Valor inválido. Use: ${Object.values(campo.opcoes).join(', ')}.` };
     }
     case 'inteiro': {
       const v = parseCentavos(valor);
@@ -175,6 +230,8 @@ function converterCelula(db, campo, valor, linha) {
       const v = parseCentavos(valor);
       return v === null ? { erro: 'Valor numérico inválido.' } : { valor: v };
     }
+    case 'data':
+      try { return { valor: lerVigencia(valor) }; } catch (e) { return { erro: e.message }; }
     default:
       return { valor: String(valor).trim() };
   }
@@ -226,15 +283,13 @@ export function importarCadastro(db, nome, linhas, { simular = true, arquivo = n
       if (vistas.has(chave)) avisos.push({ linha, mensagem: `Mesma chave da linha ${vistas.get(chave)}; esta linha atualiza o registro novamente.` });
       vistas.set(chave, linha);
 
-      db.exec('SAVEPOINT linha');
       try {
-        if (existente) atualizar(db, nome, existente.id, { ...existente, ...valores });
-        else criar(db, nome, valores);
-        db.exec('RELEASE linha');
+        transacao(db, () => {
+          if (existente) atualizar(db, nome, existente.id, { ...existente, ...valores }, { usuario });
+          else criar(db, nome, valores, { usuario });
+        });
         if (existente) atualizadas++; else incluidas++;
       } catch (e) {
-        db.exec('ROLLBACK TO linha');
-        db.exec('RELEASE linha');
         if (!(e instanceof ErroNegocio)) throw e;
         linhasComErro++;
         erros.push({ linha, coluna: '', valor: '', mensagem: e.message });
@@ -268,7 +323,7 @@ export function excluir(db, nome, id) {
   const def = definicao(nome);
   try {
     const { changes } = db.prepare(`DELETE FROM ${nome} WHERE id = ?`).run(id);
-    if (!changes) throw new ErroNegocio(404, `${def.singular} não encontrado(a).`);
+    if (!changes) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
   } catch (e) {
     throw traduzirErroSql(e, def);
   }

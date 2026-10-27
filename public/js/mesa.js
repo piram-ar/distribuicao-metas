@@ -1,12 +1,15 @@
 import { get, post, put } from './api.js';
 import {
-  esc, toast, erroToast, confirmar, opcoesHtml, estadoVazio, formatarValor, formatarComUnidade,
+  esc, toast, erroToast, confirmar, modal, opcoesHtml, estadoVazio, formatarValor, formatarComUnidade,
   formatarPct, formatarFracao, formatarDataHora, lerPreferencia, gravarPreferencia,
 } from './ui.js';
 import {
   MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMeses,
 } from '/shared/engine.js';
 import { parseCentavos } from '/shared/numeros.js';
+
+const ETAPAS = [['RASCUNHO', 'Distribuição pela agência'], ['ENVIADA', 'Validação do GRD'], ['VALIDADA', 'Validada']];
+const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOLVER: 'Devolvida para a agência', REABRIR: 'Reaberta' };
 
 export async function telaMesa(raiz, ctx, params) {
   if (!ctx.ano) {
@@ -16,11 +19,12 @@ export async function telaMesa(raiz, ctx, params) {
   const filiais = await get('/api/mesa/filiais');
   if (!filiais.length) {
     raiz.innerHTML = ctx.pode('cadastros.ver')
-      ? estadoVazio('Nenhuma filial ativa.', 'Cadastre filiais em Cadastros.')
-      : estadoVazio('Nenhuma filial vinculada ao seu usuário.', 'Peça ao administrador para vincular as filiais que você distribui.');
+      ? estadoVazio('Nenhuma agência ativa.', 'Cadastre as agências em Cadastros.')
+      : ctx.sessao.usuario.perfil === 'GRD'
+        ? estadoVazio('Nenhuma agência sob a sua gestão.', 'Peça ao planejamento para vincular as suas agências ao seu cadastro de GRD.')
+        : estadoVazio('Nenhuma agência vinculada ao seu usuário.', 'Peça ao administrador para vincular as agências que você distribui.');
     return;
   }
-  const podeEditar = ctx.pode('mesa.editar');
 
   const s = {
     filialId: Number(params.get('filial')) || lerPreferencia('mesa.filial'),
@@ -31,7 +35,6 @@ export async function telaMesa(raiz, ctx, params) {
     itens: [],
     passo: 1,
     sujo: false,
-    filtroGrupo: '',
     filtroGerente: '',
     refs: {},
   };
@@ -43,9 +46,9 @@ export async function telaMesa(raiz, ctx, params) {
     <header class="tela-cab">
       <div>
         <h1>Mesa de distribuição</h1>
-        <p class="sub">Ciclo ${ctx.ano} · distribua a meta da Matriz entre gerentes e carteiras, mês a mês.</p>
+        <p class="sub">Ciclo ${ctx.ano} · distribua a meta da Matriz entre os grupos de carteira, mês a mês.</p>
       </div>
-      <label class="campo-inline">Filial
+      <label class="campo-inline">Agência
         <select id="m-filial">${opcoesHtml(filiais, s.filialId, { rotulo: (f) => `${f.codigo_filial} · ${f.nome}` })}</select>
       </label>
     </header>
@@ -64,18 +67,25 @@ export async function telaMesa(raiz, ctx, params) {
     await carregarResumo(true);
   });
 
-  // ---------------- Resumo da filial ----------------
+  // Edição conforme a etapa: rascunho = agência e GRD; enviada = só o GRD; validada = ninguém.
+  function podeEditarNaEtapa() {
+    const status = s.resumo?.fluxo.status;
+    if (!ctx.pode('mesa.editar') || status === 'VALIDADA') return false;
+    return status === 'RASCUNHO' || ctx.pode('mesa.validar');
+  }
+
+  // ---------------- Resumo da agência ----------------
 
   async function carregarResumo(abrirPar) {
     try {
       s.resumo = await get(`/api/mesa/resumo?ano=${ctx.ano}&filial_id=${s.filialId}`);
     } catch (e) {
-      elResumo.innerHTML = estadoVazio('Não foi possível carregar a filial.', e.message);
+      elResumo.innerHTML = estadoVazio('Não foi possível carregar a agência.', e.message);
       elMesa.innerHTML = '';
       return;
     }
     if (!s.resumo.pares.length) {
-      elResumo.innerHTML = estadoVazio('Esta filial não recebeu metas da Matriz no ciclo.', 'Importe as metas anuais em Importação de dados.');
+      elResumo.innerHTML = estadoVazio('Esta agência não recebeu metas da Matriz no ciclo.', 'Importe as metas anuais em Importação de dados.');
       elMesa.innerHTML = '';
       return;
     }
@@ -91,11 +101,39 @@ export async function telaMesa(raiz, ctx, params) {
 
   function situacaoPar(p) {
     if (p.erro) return { classe: 'erro', texto: 'Indisponível', titulo: p.erro };
-    if (p.violacoes) return { classe: 'violacao', texto: `${p.violacoes} fora da alçada`, titulo: 'Há carteiras com variação acima do limite.' };
-    if (p.desatualizada) return { classe: 'alerta', texto: 'Regerar sugestão', titulo: 'A estrutura de carteiras mudou após a geração.' };
+    if (p.violacoes) return { classe: 'violacao', texto: `${p.violacoes} fora da alçada`, titulo: 'Há grupos com variação acima do limite.' };
+    if (p.desatualizada) return { classe: 'alerta', texto: 'Regerar sugestão', titulo: 'A estrutura de grupos e carteiras mudou após a geração.' };
     if (p.delta > 0) return { classe: 'falta', texto: `Saldo ${formatarValor(p.delta, p.unidade_medida)}`, titulo: 'Ainda falta distribuir.' };
     if (p.delta < 0) return { classe: 'excesso', texto: `Excedente ${formatarValor(-p.delta, p.unidade_medida)}`, titulo: 'Distribuído acima da meta.' };
     return { classe: 'ok', texto: 'Fechado', titulo: 'Soma igual à meta da Matriz e dentro da alçada.' };
+  }
+
+  function acoesFluxo(r) {
+    const { fluxo } = r;
+    const bloqueio = s.sujo ? 'Salve ou descarte as alterações antes.' : r.pendencias.join('\n');
+    const botao = (id, texto, habilitado, dica, primario = true) => `<span class="dica-bloqueio" title="${esc(habilitado ? '' : dica)}">
+      <button class="btn${primario ? ' btn-primario' : ''}" id="${id}" ${habilitado && !s.sujo ? '' : 'disabled'}>${esc(texto)}</button></span>`;
+    if (fluxo.status === 'VALIDADA') {
+      return `<span class="selo selo-ok">Validada em ${esc(formatarDataHora(fluxo.validado_em))}${fluxo.validado_por ? ` por ${esc(fluxo.validado_por)}` : ''}</span>
+        ${ctx.pode('mesa.reabrir') ? '<button class="btn" id="m-reabrir">Reabrir distribuição</button>' : ''}`;
+    }
+    const partes = [];
+    if (fluxo.status === 'ENVIADA') {
+      partes.push(`<span class="selo selo-enviada">Enviada em ${esc(formatarDataHora(fluxo.enviado_em))}${fluxo.enviado_por ? ` por ${esc(fluxo.enviado_por)}` : ''}</span>`);
+      if (ctx.pode('mesa.devolver')) partes.push('<button class="btn" id="m-devolver">Devolver para a agência</button>');
+      if (ctx.pode('mesa.validar')) partes.push(botao('m-validar', 'Validar distribuição', r.pode_validar, bloqueio));
+      if (!ctx.pode('mesa.validar')) partes.push('<span class="muted">Aguardando a validação do GRD.</span>');
+      return partes.join('');
+    }
+    if (ctx.pode('mesa.enviar')) {
+      const dica = !r.grd ? 'A agência não tem GRD vinculado no cadastro.' : bloqueio;
+      partes.push(botao('m-enviar', 'Enviar para validação do GRD', r.pode_enviar, dica, !ctx.pode('mesa.validar')));
+    }
+    if (ctx.pode('mesa.validar')) {
+      partes.push(botao('m-validar', ctx.pode('mesa.enviar') ? 'Validar direto' : 'Validar (sem envio da agência)', r.pode_validar, bloqueio));
+    }
+    if (!partes.length) partes.push(`<span class="selo selo-andamento">${r.pode_validar ? 'Pronta para a agência enviar' : 'Em distribuição pela agência'}</span>`);
+    return partes.join('');
   }
 
   function renderResumo() {
@@ -103,25 +141,22 @@ export async function telaMesa(raiz, ctx, params) {
     const segmentos = [...new Map(r.pares.map((p) => [p.segmento_id, p.segmento_nome])).entries()];
     const produtos = [...new Map(r.pares.map((p) => [p.produto_id, p.produto_nome])).entries()];
     const fechados = r.pares.filter((p) => situacaoPar(p).classe === 'ok').length;
-    const bloqueioHomologar = s.sujo ? 'Salve ou descarte as alterações antes de homologar.' : r.pendencias.join('\n');
+    const indiceEtapa = ETAPAS.findIndex(([k]) => k === r.fluxo.status);
+    const devolucao = r.fluxo.status === 'RASCUNHO' && r.eventos[0]?.evento === 'DEVOLVER' ? r.eventos[0] : null;
 
     elResumo.innerHTML = `
       <div class="resumo-cab">
         <div>
-          <h2>Situação da filial ${esc(r.filial.codigo_filial)} · ${esc(r.filial.nome)}</h2>
-          <p class="sub">${fechados} de ${r.pares.length} combinações Segmento × Produto fechadas. Clique em uma célula para abri-la na mesa.</p>
+          <h2>Agência ${esc(r.filial.codigo_filial)} · ${esc(r.filial.nome)}</h2>
+          <p class="sub">${fechados} de ${r.pares.length} combinações Segmento × Produto fechadas · GRD: ${r.grd ? esc(r.grd.nome) : '<span class="txt-erro">não vinculado</span>'}.
+            Clique em uma célula para abri-la na mesa.</p>
+          <div class="fluxo-etapas" aria-label="Etapas do fluxo">${ETAPAS.map(([k, rotulo], i) =>
+            `<span class="${i < indiceEtapa || r.fluxo.status === 'VALIDADA' ? 'feita' : i === indiceEtapa ? 'atual' : ''}">${i + 1}. ${esc(rotulo)}</span>`).join('→')}</div>
         </div>
-        <div class="resumo-acoes">
-          ${r.homologacao
-            ? `<span class="selo selo-ok">Homologada em ${esc(formatarDataHora(r.homologacao.homologado_em))}${r.homologacao.homologado_por ? ` por ${esc(r.homologacao.homologado_por)}` : ''}</span>
-               ${ctx.pode('mesa.reabrir') ? '<button class="btn" id="m-reabrir">Reabrir distribuição</button>' : ''}`
-            : ctx.pode('mesa.homologar')
-              ? `<span class="dica-bloqueio" title="${esc(bloqueioHomologar)}">
-                   <button class="btn btn-primario" id="m-homologar" ${r.pode_homologar && !s.sujo ? '' : 'disabled'}>Homologar / finalizar distribuição</button>
-                 </span>`
-              : `<span class="selo selo-${r.pode_homologar ? 'pronta' : 'andamento'}">${r.pode_homologar ? 'Pronta para a agência homologar' : 'Em distribuição pela agência'}</span>`}
-        </div>
+        <div class="resumo-acoes">${acoesFluxo(r)}</div>
       </div>
+      ${devolucao ? `<div class="aviso aviso-alerta motivo-devolucao"><strong>Devolvida pelo GRD em ${esc(formatarDataHora(devolucao.em))}${devolucao.por ? ` (${esc(devolucao.por)})` : ''}:</strong>
+        <p>${esc(devolucao.observacao)}</p></div>` : ''}
       <div class="matriz-wrap">
         <table class="matriz">
           <thead><tr><th scope="col">Segmento \\ Produto</th>${produtos.map(([, nome]) => `<th scope="col">${esc(nome)}</th>`).join('')}</tr></thead>
@@ -138,8 +173,10 @@ export async function telaMesa(raiz, ctx, params) {
           </tbody>
         </table>
       </div>
-      ${!r.homologacao && r.pendencias.length ? `<details class="pendencias"><summary>${r.pendencias.length} pendência(s) impedem a homologação</summary>
-        <ul>${r.pendencias.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}`;
+      ${r.fluxo.status !== 'VALIDADA' && r.pendencias.length ? `<details class="pendencias"><summary>${r.pendencias.length} pendência(s) impedem o envio e a validação</summary>
+        <ul>${r.pendencias.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></details>` : ''}
+      ${r.eventos.length ? `<details class="eventos-fluxo"><summary>Histórico do fluxo (${r.eventos.length})</summary>
+        <ul>${r.eventos.map((ev) => `<li>${esc(formatarDataHora(ev.em))} · <strong>${esc(EVENTOS[ev.evento])}</strong>${ev.por ? ` por ${esc(ev.por)}` : ''}${ev.observacao ? ` — ${esc(ev.observacao)}` : ''}</li>`).join('')}</ul></details>` : ''}`;
 
     elResumo.querySelectorAll('.par').forEach((b) => b.addEventListener('click', async () => {
       const seg = Number(b.dataset.seg);
@@ -152,31 +189,62 @@ export async function telaMesa(raiz, ctx, params) {
       renderResumo();
       await carregarPar();
     }));
-    elResumo.querySelector('#m-homologar')?.addEventListener('click', homologar);
-    elResumo.querySelector('#m-reabrir')?.addEventListener('click', reabrir);
+    elResumo.querySelector('#m-enviar')?.addEventListener('click', () => etapa('enviar', {
+      mensagem: 'A distribuição de todos os segmentos e produtos vai para a validação do GRD. Depois do envio, a agência não edita mais, a menos que o GRD devolva.',
+      titulo: 'Enviar para validação', ok: 'Enviar', sucesso: 'Distribuição enviada para o GRD.',
+    }));
+    elResumo.querySelector('#m-validar')?.addEventListener('click', () => etapa('validar', {
+      mensagem: r.fluxo.status === 'RASCUNHO'
+        ? 'A distribuição atual (sugestão do modelo e ajustes já salvos) será validada sem o envio da agência e ficará bloqueada para edição. Confirma?'
+        : 'Ao validar, a distribuição da agência fica bloqueada para edição. Confirma?',
+      titulo: 'Validar distribuição', ok: 'Validar', sucesso: 'Distribuição validada.',
+    }));
+    elResumo.querySelector('#m-devolver')?.addEventListener('click', () => pedirMotivo('devolver', {
+      titulo: 'Devolver para a agência', rotulo: 'Motivo da devolução (a agência verá esta mensagem) *', obrigatorio: true,
+      ok: 'Devolver', sucesso: 'Distribuição devolvida para a agência.',
+    }));
+    elResumo.querySelector('#m-reabrir')?.addEventListener('click', () => pedirMotivo('reabrir', {
+      titulo: 'Reabrir distribuição', rotulo: 'Motivo (opcional)', obrigatorio: false,
+      ok: 'Reabrir', sucesso: 'Distribuição reaberta: voltou para rascunho da agência.',
+    }));
   }
 
-  async function homologar() {
-    const ok = await confirmar('Ao homologar, a distribuição de todos os segmentos e produtos da filial fica bloqueada para edição. Confirma?',
-      { titulo: 'Homologar distribuição', ok: 'Homologar' });
-    if (!ok) return;
+  async function etapa(acao, { mensagem, titulo, ok, sucesso }, motivo = null) {
+    if (mensagem && !(await confirmar(mensagem, { titulo, ok }))) return;
     try {
-      s.resumo = await post('/api/mesa/homologar', { ano: ctx.ano, filial_id: s.filialId });
-      toast('Distribuição homologada.', 'sucesso');
+      s.resumo = await post(`/api/mesa/${acao}`, { ano: ctx.ano, filial_id: s.filialId, motivo });
+      toast(sucesso, 'sucesso');
       renderResumo();
       await carregarPar();
     } catch (e) { erroToast(e); }
   }
 
-  async function reabrir() {
-    const ok = await confirmar('A distribuição voltará para rascunho e poderá ser editada novamente.', { titulo: 'Reabrir distribuição', ok: 'Reabrir' });
-    if (!ok) return;
-    try {
-      s.resumo = await post('/api/mesa/reabrir', { ano: ctx.ano, filial_id: s.filialId });
-      toast('Distribuição reaberta.', 'info');
-      renderResumo();
-      await carregarPar();
-    } catch (e) { erroToast(e); }
+  function pedirMotivo(acao, { titulo, rotulo, obrigatorio, ok, sucesso }) {
+    modal({
+      titulo, largura: 520,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<form class="form-modal" novalidate>
+          <label class="campo">${esc(rotulo)}<textarea name="motivo" rows="4" maxlength="1000" autofocus></textarea></label>
+          <p class="erro-form" hidden></p>
+          <div class="modal-acoes"><button type="button" class="btn" data-cancelar>Cancelar</button><button class="btn btn-primario">${esc(ok)}</button></div>
+        </form>`;
+        const form = corpo.querySelector('form');
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        form.elements.motivo.focus();
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const motivo = form.elements.motivo.value.trim();
+          if (obrigatorio && !motivo) {
+            const p = form.querySelector('.erro-form');
+            p.hidden = false;
+            p.textContent = 'Informe o motivo.';
+            return;
+          }
+          fechar();
+          await etapa(acao, { sucesso }, motivo);
+        });
+      },
+    });
   }
 
   // ---------------- Mesa (par Segmento + Produto) ----------------
@@ -196,20 +264,19 @@ export async function telaMesa(raiz, ctx, params) {
     }
   }
 
+  const chaveGerente = (it) => it.gerente_id ?? 0;
+
   function aplicarDistribuicao(d) {
     s.dist = d;
     s.passo = passoDaUnidade(d.produto.unidade_medida);
     s.itens = d.itens.map((i) => ({ ...i, meses: [...i.meses], travado: false }));
     s.sujo = false;
-    const grupos = new Set(s.itens.map((i) => String(i.grupo_id)));
-    const gerentes = new Set(s.itens.map((i) => String(i.gerente_id)));
-    if (!grupos.has(s.filtroGrupo)) s.filtroGrupo = '';
-    if (!gerentes.has(s.filtroGerente)) s.filtroGerente = '';
+    if (!new Set(s.itens.map((i) => String(chaveGerente(i)))).has(s.filtroGerente)) s.filtroGerente = '';
     montarMesa();
     recalcular();
   }
 
-  function somenteLeitura() { return Boolean(s.dist?.homologacao) || !podeEditar; }
+  function somenteLeitura() { return !podeEditarNaEtapa(); }
   function fmt(v) { return formatarValor(v, s.dist.produto.unidade_medida); }
   function fmtU(v) { return formatarComUnidade(v, s.dist.produto.unidade_medida); }
   function limiteBp() { return s.dist.ciclo.percentual_max_variacao_gn_bp; }
@@ -221,34 +288,40 @@ export async function telaMesa(raiz, ctx, params) {
     return v;
   }
 
+  function motivoLeitura() {
+    const status = s.resumo.fluxo.status;
+    if (status === 'VALIDADA') return 'validada pelo GRD';
+    if (status === 'ENVIADA' && ctx.pode('mesa.editar')) return 'enviada para validação do GRD';
+    return 'seu perfil acompanha a distribuição';
+  }
+
   function montarMesa() {
     const d = s.dist;
     const ro = somenteLeitura();
-    const opcoesSel = (lista, rotulo) => [...new Map(lista).entries()].sort((a, b) => a[1].localeCompare(b[1]))
-      .map(([id, nome]) => ({ id, nome })).map((o) => ({ ...o, rotulo: rotulo ? rotulo(o) : o.nome }));
-    const grupos = opcoesSel(s.itens.map((i) => [String(i.grupo_id), i.grupo_nome]));
-    const gerentes = opcoesSel(s.itens.map((i) => [String(i.gerente_id), i.gerente_nome]));
+    const gerentes = [...new Map(s.itens.map((i) => [String(chaveGerente(i)), i.gerente_nome ?? 'Sem gerente de negócios'])).entries()]
+      .sort((a, b) => a[1].localeCompare(b[1])).map(([id, nome]) => ({ id, nome }));
     const porGerente = new Map();
     for (const it of s.itens) {
-      if (!porGerente.has(it.gerente_id)) porGerente.set(it.gerente_id, []);
-      porGerente.get(it.gerente_id).push(it);
+      if (!porGerente.has(chaveGerente(it))) porGerente.set(chaveGerente(it), []);
+      porGerente.get(chaveGerente(it)).push(it);
     }
     const natureza = d.produto.natureza_meta === 'ESTOQUE_SALDO'
       ? 'Estoque/saldo — valores mensais representam a variação líquida esperada no mês.'
       : 'Fluxo/produção — valores mensais somam no ano.';
+    const semGrupo = d.observacoes.find((o) => o.startsWith('Carteiras ativas sem grupo'));
 
     elMesa.innerHTML = `
       <div class="mesa-cab">
         <div>
           <h2>${esc(d.segmento.nome)} · ${esc(d.produto.nome)}</h2>
-          <p class="sub">${esc(natureza)} Alçada: ±${(limiteBp() / 100).toLocaleString('pt-BR')}% sobre a meta sugerida.
-            ${ro ? `<strong>Somente leitura (${s.dist.homologacao ? 'homologada' : 'seu perfil acompanha a distribuição'}).</strong>` : ''}</p>
+          <p class="sub">${esc(natureza)} Alçada: ±${(limiteBp() / 100).toLocaleString('pt-BR')}% sobre a meta sugerida de cada grupo.
+            ${ro ? `<strong>Somente leitura (${esc(motivoLeitura())}).</strong>` : ''}</p>
         </div>
         <div class="filtros">
-          <label>Grupo de carteira<select id="f-grupo">${opcoesHtml(grupos, s.filtroGrupo, { vazio: 'Todos' })}</select></label>
-          <label>Gerente<select id="f-gerente">${opcoesHtml(gerentes, s.filtroGerente, { vazio: 'Todos' })}</select></label>
+          <label>Gerente de negócios<select id="f-gerente">${opcoesHtml(gerentes, s.filtroGerente, { vazio: 'Todos' })}</select></label>
         </div>
       </div>
+      ${semGrupo ? `<div class="aviso">${esc(semGrupo)} Inclua-as em um grupo em Cadastros → Grupos de Carteira e regere a sugestão.</div>` : ''}
       ${d.desatualizacao.motivos.length ? `<div class="aviso aviso-alerta"><strong>Sugestão desatualizada.</strong>
         <ul>${d.desatualizacao.motivos.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>
         ${ro ? '' : '<p>Use “Regerar sugestão” para recalcular com o cadastro e a meta atuais (os ajustes serão descartados).</p>'}</div>` : ''}
@@ -259,10 +332,10 @@ export async function telaMesa(raiz, ctx, params) {
         <div class="conc-item conc-delta" data-c="delta-box"><span>Saldo a distribuir / Excedente</span><strong data-c="delta"></strong><small data-c="delta-txt"></small></div>
         <div class="conc-item" data-c="alcada-box"><span>Trava de alçada</span><strong data-c="alcada"></strong><small data-c="alcada-txt"></small></div>
         <div class="conc-acoes">
-          <button class="btn" id="b-redistribuir" title="Rateia o saldo entre as carteiras não travadas, proporcional à sugestão e respeitando a alçada">Redistribuir diferença proporcionalmente</button>
+          <button class="btn" id="b-redistribuir" title="Rateia o saldo entre os grupos não travados, proporcional à sugestão e respeitando a alçada">Redistribuir diferença proporcionalmente</button>
           <button class="btn" id="b-restaurar" title="Volta todos os valores para a sugestão do motor">Restaurar sugestão</button>
           <button class="btn" id="b-descartar">Descartar alterações</button>
-          <button class="btn" id="b-regerar" title="Recalcula a sugestão com histórico, posição e parâmetros atuais">Regerar sugestão</button>
+          <button class="btn" id="b-regerar" title="Recalcula a sugestão com histórico, posição, composição dos grupos e parâmetros atuais">Regerar sugestão</button>
           <button class="btn btn-primario" id="b-salvar">Salvar rascunho</button>
         </div>
       </div>
@@ -272,7 +345,7 @@ export async function telaMesa(raiz, ctx, params) {
         <table class="grade">
           <thead>
             <tr>
-              <th class="col-nome" scope="col">Gerente / Carteira</th>
+              <th class="col-nome" scope="col">Gerente / Grupo de carteira</th>
               <th scope="col">Realizado 12m</th>
               <th scope="col">Meta sugerida anual</th>
               <th scope="col">Meta ajustada anual</th>
@@ -284,19 +357,19 @@ export async function telaMesa(raiz, ctx, params) {
           <tbody>
             ${[...porGerente.entries()].map(([gerenteId, itens]) => `
               <tr class="linha-gerente" data-gerente="${gerenteId}">
-                <th scope="rowgroup" class="col-nome">${esc(itens[0].gerente_nome)} <span class="muted">· ${itens.length} carteira(s)</span></th>
+                <th scope="rowgroup" class="col-nome">${esc(itens[0].gerente_nome ?? 'Sem gerente de negócios')} <span class="muted">· ${itens.length} grupo(s)</span></th>
                 <td data-k="real"></td><td data-k="sug"></td><td data-k="aj"></td><td data-k="dp"></td>
                 ${MESES.map((_, m) => `<td data-k="m${m}"></td>`).join('')}<td></td>
               </tr>
               ${itens.map((it) => `
-                <tr class="linha-carteira" data-cart="${it.carteira_id}">
-                  <th scope="row" class="col-nome"><span class="cart-cod">${esc(it.codigo_carteira)}</span> ${esc(it.carteira_nome)}
-                    <small>${esc(it.grupo_nome)}</small></th>
+                <tr class="linha-grupo" data-grupo="${it.grupo_id}">
+                  <th scope="row" class="col-nome" title="${esc(it.carteiras.map((c) => `${c.codigo_carteira} · ${c.nome}`).join('\n'))}">${esc(it.grupo_nome)}
+                    <small class="grupo-carteiras">${esc(it.carteiras.map((c) => c.codigo_carteira).join(', '))}</small></th>
                   <td class="num">${esc(fmt(it.realizado_12m))}</td>
                   <td class="num">${esc(fmt(it.sugerido_anual))}</td>
-                  <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.codigo_carteira)}" ${ro ? 'disabled' : ''}></td>
+                  <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro ? 'disabled' : ''}></td>
                   <td class="num" data-k="dp"></td>
-                  ${MESES.map((m, i) => `<td><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.codigo_carteira)}" ${ro ? 'disabled' : ''}></td>`).join('')}
+                  ${MESES.map((m, i) => `<td><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.grupo_nome)}" ${ro ? 'disabled' : ''}></td>`).join('')}
                   <td class="col-trava"><button class="btn-trava" type="button" ${ro ? 'disabled' : ''}></button></td>
                 </tr>`).join('')}`).join('')}
           </tbody>
@@ -332,7 +405,7 @@ export async function telaMesa(raiz, ctx, params) {
       },
     };
     for (const it of s.itens) {
-      const tr = tbody.querySelector(`tr[data-cart="${it.carteira_id}"]`);
+      const tr = tbody.querySelector(`tr[data-grupo="${it.grupo_id}"]`);
       it.refs = {
         tr,
         anual: tr.querySelector('input[data-col="anual"]'),
@@ -344,7 +417,6 @@ export async function telaMesa(raiz, ctx, params) {
       ligarCelulas(it);
     }
 
-    elMesa.querySelector('#f-grupo').addEventListener('change', (e) => { s.filtroGrupo = e.target.value; recalcular(); });
     elMesa.querySelector('#f-gerente').addEventListener('change', (e) => { s.filtroGerente = e.target.value; recalcular(); });
     s.refs.botoes.redistribuir.addEventListener('click', redistribuirDiferenca);
     s.refs.botoes.restaurar.addEventListener('click', restaurarSugestao);
@@ -456,12 +528,12 @@ export async function telaMesa(raiz, ctx, params) {
       r.tr.classList.toggle('violada', it.violado);
       r.tr.classList.toggle('travada', it.travado);
       r.trava.textContent = it.travado ? '🔒' : '🔓';
-      r.trava.title = it.travado ? 'Travada: não recebe redistribuição automática (clique para destravar)' : 'Livre para redistribuição automática (clique para travar)';
+      r.trava.title = it.travado ? 'Travado: não recebe redistribuição automática (clique para destravar)' : 'Livre para redistribuição automática (clique para travar)';
       r.trava.setAttribute('aria-pressed', String(it.travado));
-      r.tr.hidden = (s.filtroGrupo && String(it.grupo_id) !== s.filtroGrupo) || (s.filtroGerente && String(it.gerente_id) !== s.filtroGerente);
+      r.tr.hidden = Boolean(s.filtroGerente) && String(chaveGerente(it)) !== s.filtroGerente;
     }
 
-    // Subtotais por gerente (considerando os filtros) e totais gerais (sempre o par inteiro).
+    // Subtotais por gerente (considerando o filtro) e totais gerais (sempre o par inteiro).
     const preencher = (cel, itens, comVariacao = true) => {
       const sug = soma(itens.map((i) => i.sugerido_anual));
       const aj = soma(itens.map((i) => i.ajustado));
@@ -472,7 +544,7 @@ export async function telaMesa(raiz, ctx, params) {
       MESES.forEach((_, m) => { cel[`m${m}`].textContent = fmt(soma(itens.map((i) => i.meses[m]))); });
     };
     for (const [gerenteId, cel] of s.refs.gerentes) {
-      const visiveis = s.itens.filter((i) => i.gerente_id === gerenteId && !i.refs.tr.hidden);
+      const visiveis = s.itens.filter((i) => chaveGerente(i) === gerenteId && !i.refs.tr.hidden);
       cel.real.closest('tr').hidden = visiveis.length === 0;
       if (visiveis.length) preencher(cel, visiveis);
     }
@@ -490,12 +562,12 @@ export async function telaMesa(raiz, ctx, params) {
     c['delta-txt'].textContent = delta === 0 ? 'Fechado: soma igual à meta' : delta > 0 ? 'Falta distribuir' : 'Distribuído acima da meta';
     c.alcada.textContent = violacoes ? `${violacoes} violação(ões)` : 'Dentro do limite';
     c['alcada-box'].className = `conc-item ${violacoes ? 'excesso' : 'ok'}`;
-    c['alcada-txt'].textContent = `±${(lim / 100).toLocaleString('pt-BR')}% por carteira`;
+    c['alcada-txt'].textContent = `±${(lim / 100).toLocaleString('pt-BR')}% por grupo`;
 
     s.refs.alertas.hidden = violacoes === 0;
-    s.refs.alertas.innerHTML = violacoes ? `<strong>Salvamento bloqueado: ${violacoes} carteira(s) fora da alçada.</strong><ul>${violadas.map((it) => {
+    s.refs.alertas.innerHTML = violacoes ? `<strong>Salvamento bloqueado: ${violacoes} grupo(s) fora da alçada.</strong><ul>${violadas.map((it) => {
       const { min, max } = limitesAlcada(it.sugerido_anual, lim, s.passo);
-      return `<li>${esc(it.codigo_carteira)} · ${esc(it.carteira_nome)} (${esc(it.gerente_nome)}): ${formatarPct(variacaoPercentual(it.ajustado, it.sugerido_anual))} — faixa permitida ${esc(fmt(min))} a ${esc(fmt(max))}.</li>`;
+      return `<li>${esc(it.grupo_nome)} (${esc(it.gerente_nome ?? 'sem gerente')}): ${formatarPct(variacaoPercentual(it.ajustado, it.sugerido_anual))} — faixa permitida ${esc(fmt(min))} a ${esc(fmt(max))}.</li>`;
     }).join('')}</ul>` : '';
 
     const ro = somenteLeitura();
@@ -506,7 +578,7 @@ export async function telaMesa(raiz, ctx, params) {
     b.descartar.disabled = ro || !s.sujo;
     b.regerar.disabled = ro;
     b.salvar.disabled = ro || !s.sujo || violacoes > 0;
-    b.salvar.title = violacoes > 0 ? 'Corrija as carteiras fora da alçada para salvar.' : '';
+    b.salvar.title = violacoes > 0 ? 'Corrija os grupos fora da alçada para salvar.' : '';
     b.salvar.textContent = s.sujo ? 'Salvar rascunho •' : 'Salvar rascunho';
   }
 
@@ -522,7 +594,7 @@ export async function telaMesa(raiz, ctx, params) {
     recalcular();
     if (residuo === 0) toast('Diferença redistribuída: soma igual à meta da Matriz.', 'sucesso');
     else {
-      toast(`Restou ${fmtU(residuo)} que não cabe na alçada das carteiras livres. Destrave carteiras ou ajuste manualmente.`, 'alerta', 8000);
+      toast(`Restou ${fmtU(residuo)} que não cabe na alçada dos grupos livres. Destrave grupos ou ajuste manualmente.`, 'alerta', 8000);
     }
   }
 
@@ -543,7 +615,7 @@ export async function telaMesa(raiz, ctx, params) {
   }
 
   async function regerar() {
-    const ok = await confirmar('A sugestão será recalculada com o histórico, a posição das carteiras e os parâmetros atuais do ciclo. Todos os ajustes salvos desta combinação serão substituídos.',
+    const ok = await confirmar('A sugestão será recalculada com o histórico, a posição das carteiras, a composição atual dos grupos e os parâmetros do ciclo. Todos os ajustes salvos desta combinação serão substituídos.',
       { titulo: 'Regerar sugestão', ok: 'Regerar', perigo: true });
     if (!ok) return;
     try {
@@ -557,7 +629,7 @@ export async function telaMesa(raiz, ctx, params) {
   async function salvar() {
     try {
       const situacao = await put(`/api/mesa/distribuicao/${s.dist.id}`, {
-        itens: s.itens.map((i) => ({ carteira_id: i.carteira_id, meses: i.meses })),
+        itens: s.itens.map((i) => ({ grupo_id: i.grupo_id, meses: i.meses })),
       });
       s.sujo = false;
       toast(situacao.delta === 0 ? 'Rascunho salvo. Combinação fechada.' : `Rascunho salvo. Ainda há diferença de ${fmtU(situacao.delta)}.`,
@@ -565,8 +637,8 @@ export async function telaMesa(raiz, ctx, params) {
       await carregarResumo(false);
       recalcular();
     } catch (e) {
-      if (Array.isArray(e.detalhes) && e.detalhes[0]?.carteira) {
-        toast(`${e.message} ${e.detalhes.map((v) => v.carteira).join(', ')}`, 'erro', 8000);
+      if (Array.isArray(e.detalhes) && e.detalhes[0]?.grupo) {
+        toast(`${e.message} ${e.detalhes.map((v) => v.grupo).join(', ')}`, 'erro', 8000);
       } else erroToast(e);
     }
   }
@@ -575,19 +647,20 @@ export async function telaMesa(raiz, ctx, params) {
     const d = s.dist;
     const p = d.parametros;
     const W = d.sazonalidade.pesos;
-    const origem = { HISTORICA: 'histórica da filial', LINEAR: 'linear (1/12)', LINEAR_SEM_HISTORICO: 'linear (sem histórico)' }[d.sazonalidade.origem];
+    const origem = { HISTORICA: 'histórica da agência', LINEAR: 'linear (1/12)', LINEAR_SEM_HISTORICO: 'linear (sem histórico)' }[d.sazonalidade.origem];
     elMesa.querySelector('#memoria').innerHTML = `
       <summary>Memória de cálculo da sugestão</summary>
       <div class="memoria-corpo">
         <p>Gerada em ${esc(formatarDataHora(d.gerada_em))}${d.atualizada_em ? ` · ajustes salvos em ${esc(formatarDataHora(d.atualizada_em))}` : ''}.
-          Pesos do ciclo: histórico ${p.peso_historico_bp / 100}% · tamanho da carteira ${p.peso_tamanho_carteira_bp / 100}%
+          Pesos do ciclo: histórico ${p.peso_historico_bp / 100}% · tamanho ${p.peso_tamanho_carteira_bp / 100}%
           (efetivos: ${formatarFracao(p.pesos_efetivos.historico)} / ${formatarFracao(p.pesos_efetivos.tamanho)}).
-          Curva sazonal ${esc(origem)}. Meta base da geração: ${esc(fmtU(d.meta_anual_base))}.</p>
-        <p class="formula">S<sub>i</sub> = H<sub>i</sub> × peso_histórico + P<sub>i</sub> × peso_tamanho (normalizado) · M<sub>i,anual</sub> = M<sub>anual</sub> × S<sub>i</sub> · M<sub>i,m</sub> = M<sub>i,anual</sub> × W<sub>m</sub> · arredondamento por maiores restos</p>
+          Curva sazonal ${esc(origem)}. Meta base da geração: ${esc(fmtU(d.meta_anual_base))}.
+          Histórico e tamanho de cada grupo = soma das carteiras que o compõem.</p>
+        <p class="formula">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho (normalizado) · M<sub>g,anual</sub> = M<sub>anual</sub> × S<sub>g</sub> · M<sub>g,m</sub> = M<sub>g,anual</sub> × W<sub>m</sub> · arredondamento por maiores restos</p>
         ${d.observacoes.length ? `<ul>${d.observacoes.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
         <div class="tabela-wrap"><table class="tabela compacta">
-          <thead><tr><th>Carteira</th><th>Gerente</th><th class="num">H<sub>i</sub> histórico</th><th class="num">P<sub>i</sub> tamanho</th><th class="num">S<sub>i</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
-          <tbody>${s.itens.map((i) => `<tr><td>${esc(i.codigo_carteira)} · ${esc(i.carteira_nome)}</td><td>${esc(i.gerente_nome)}</td>
+          <thead><tr><th>Grupo de carteira</th><th>Carteiras</th><th>Gerente</th><th class="num">H<sub>g</sub> histórico</th><th class="num">P<sub>g</sub> tamanho</th><th class="num">S<sub>g</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
+          <tbody>${s.itens.map((i) => `<tr><td>${esc(i.grupo_nome)}</td><td>${esc(i.carteiras.map((c) => c.codigo_carteira).join(', '))}</td><td>${esc(i.gerente_nome ?? '—')}</td>
             <td class="num">${formatarFracao(i.share_historico, 2)}</td><td class="num">${formatarFracao(i.share_tamanho, 2)}</td>
             <td class="num"><strong>${formatarFracao(i.share_final, 2)}</strong></td><td class="num">${esc(fmt(i.sugerido_anual))}</td></tr>`).join('')}</tbody>
         </table></div>

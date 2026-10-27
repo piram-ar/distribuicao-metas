@@ -2,17 +2,33 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Versão do esquema gravada em PRAGMA user_version. 2 = v1.2.0 (distribuição por grupo de carteira,
+// GRD, histórico de vínculos e fluxo de validação).
+export const VERSAO_ESQUEMA = 2;
+
 // Valores monetários e quantidades: INTEGER escalado por 100 (ver shared/numeros.js).
 // Percentuais de parâmetro: INTEGER em basis points (1500 = 15,00%).
+// Hierarquia: cooperativa → agências (filiais) → segmentos → grupos de carteira → carteiras → associados → produtos.
 const SCHEMA = `
+-- Gerentes Regionais de Desenvolvimento: cada agência tem um GRD vigente.
+CREATE TABLE IF NOT EXISTS grds (
+  id        INTEGER PRIMARY KEY,
+  matricula TEXT NOT NULL UNIQUE,
+  nome      TEXT NOT NULL,
+  email     TEXT,
+  status    TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
+);
+
 CREATE TABLE IF NOT EXISTS filiais (
   id            INTEGER PRIMARY KEY,
   codigo_filial TEXT NOT NULL UNIQUE,
   nome          TEXT NOT NULL,
   cidade_uf     TEXT,
-  porte         TEXT CHECK (porte IN ('PEQUENO', 'MEDIO', 'GRANDE')),
+  porte         TEXT CHECK (porte IN ('PORTE_I', 'PORTE_II', 'PORTE_III', 'PORTE_IV', 'PORTE_V', 'PORTE_VI')),
+  grd_id        INTEGER REFERENCES grds(id) ON DELETE RESTRICT,
   status        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
+CREATE INDEX IF NOT EXISTS ix_filiais_grd ON filiais(grd_id);
 
 CREATE TABLE IF NOT EXISTS segmentos (
   id        INTEGER PRIMARY KEY,
@@ -34,30 +50,75 @@ CREATE TABLE IF NOT EXISTS gerentes (
 CREATE INDEX IF NOT EXISTS ix_gerentes_filial ON gerentes(filial_id);
 CREATE INDEX IF NOT EXISTS ix_gerentes_segmento ON gerentes(segmento_principal_id);
 
+-- O gerente de negócios atua sobre grupos de carteira: a meta é distribuída e acompanhada por grupo.
 CREATE TABLE IF NOT EXISTS grupos_carteira (
   id          INTEGER PRIMARY KEY,
   nome        TEXT NOT NULL,
   filial_id   INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
   segmento_id INTEGER REFERENCES segmentos(id) ON DELETE RESTRICT,
+  gerente_id  INTEGER REFERENCES gerentes(id) ON DELETE RESTRICT,
   status      TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
   UNIQUE (filial_id, nome)
 );
 CREATE INDEX IF NOT EXISTS ix_grupos_segmento ON grupos_carteira(segmento_id);
+CREATE INDEX IF NOT EXISTS ix_grupos_gerente ON grupos_carteira(gerente_id);
 
+-- Carteiras são cadastradas na agência e depois vinculadas a um grupo.
 CREATE TABLE IF NOT EXISTS carteiras (
   id                            INTEGER PRIMARY KEY,
   codigo_carteira               TEXT NOT NULL UNIQUE,
   nome                          TEXT NOT NULL,
-  grupo_carteira_id             INTEGER NOT NULL REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
-  gerente_id                    INTEGER NOT NULL REFERENCES gerentes(id) ON DELETE RESTRICT,
+  filial_id                     INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
   segmento_id                   INTEGER NOT NULL REFERENCES segmentos(id) ON DELETE RESTRICT,
+  grupo_carteira_id             INTEGER REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
   qtd_associados_ativos         INTEGER NOT NULL DEFAULT 0 CHECK (qtd_associados_ativos >= 0),
   potencial_financeiro_estimado INTEGER NOT NULL DEFAULT 0,
   status                        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
+CREATE INDEX IF NOT EXISTS ix_carteiras_filial ON carteiras(filial_id);
 CREATE INDEX IF NOT EXISTS ix_carteiras_grupo ON carteiras(grupo_carteira_id);
-CREATE INDEX IF NOT EXISTS ix_carteiras_gerente ON carteiras(gerente_id);
 CREATE INDEX IF NOT EXISTS ix_carteiras_segmento ON carteiras(segmento_id);
+
+-- Histórico de vínculos com vigência: início inclusivo, fim exclusivo; fim NULL = vínculo vigente.
+-- O vínculo vigente também fica na tabela principal (carteiras.grupo_carteira_id etc.).
+CREATE TABLE IF NOT EXISTS vinculos_carteira_grupo (
+  id                INTEGER PRIMARY KEY,
+  carteira_id       INTEGER NOT NULL REFERENCES carteiras(id) ON DELETE RESTRICT,
+  grupo_carteira_id INTEGER NOT NULL REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
+  inicio            TEXT NOT NULL,
+  fim               TEXT,
+  registrado_em     TEXT NOT NULL,
+  registrado_por    TEXT,
+  CHECK (fim IS NULL OR fim > inicio)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_vcg_vigente ON vinculos_carteira_grupo(carteira_id) WHERE fim IS NULL;
+CREATE INDEX IF NOT EXISTS ix_vcg_grupo ON vinculos_carteira_grupo(grupo_carteira_id);
+
+CREATE TABLE IF NOT EXISTS vinculos_grupo_gerente (
+  id                INTEGER PRIMARY KEY,
+  grupo_carteira_id INTEGER NOT NULL REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
+  gerente_id        INTEGER NOT NULL REFERENCES gerentes(id) ON DELETE RESTRICT,
+  inicio            TEXT NOT NULL,
+  fim               TEXT,
+  registrado_em     TEXT NOT NULL,
+  registrado_por    TEXT,
+  CHECK (fim IS NULL OR fim > inicio)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_vgg_vigente ON vinculos_grupo_gerente(grupo_carteira_id) WHERE fim IS NULL;
+CREATE INDEX IF NOT EXISTS ix_vgg_gerente ON vinculos_grupo_gerente(gerente_id);
+
+CREATE TABLE IF NOT EXISTS vinculos_filial_grd (
+  id             INTEGER PRIMARY KEY,
+  filial_id      INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
+  grd_id         INTEGER NOT NULL REFERENCES grds(id) ON DELETE RESTRICT,
+  inicio         TEXT NOT NULL,
+  fim            TEXT,
+  registrado_em  TEXT NOT NULL,
+  registrado_por TEXT,
+  CHECK (fim IS NULL OR fim > inicio)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_vfg_vigente ON vinculos_filial_grd(filial_id) WHERE fim IS NULL;
+CREATE INDEX IF NOT EXISTS ix_vfg_grd ON vinculos_filial_grd(grd_id);
 
 CREATE TABLE IF NOT EXISTS produtos (
   id              INTEGER PRIMARY KEY,
@@ -93,6 +154,7 @@ CREATE TABLE IF NOT EXISTS metas_matriz (
 );
 CREATE INDEX IF NOT EXISTS ix_metas_filial ON metas_matriz(filial_id, ano_ciclo);
 
+-- Realizado por carteira: somado no grupo pelo vínculo vigente (ver vinculos_carteira_grupo).
 CREATE TABLE IF NOT EXISTS historico_movimentacao (
   id                   INTEGER PRIMARY KEY,
   ano_mes              TEXT NOT NULL CHECK (ano_mes GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'),
@@ -125,7 +187,6 @@ CREATE TABLE IF NOT EXISTS distribuicoes (
   filial_id         INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
   segmento_id       INTEGER NOT NULL REFERENCES segmentos(id) ON DELETE RESTRICT,
   produto_id        INTEGER NOT NULL REFERENCES produtos(id) ON DELETE RESTRICT,
-  status            TEXT NOT NULL DEFAULT 'RASCUNHO' CHECK (status IN ('RASCUNHO', 'HOMOLOGADA')),
   meta_anual_base   INTEGER NOT NULL,
   parametros_json   TEXT NOT NULL,
   sazonalidade_json TEXT NOT NULL,
@@ -135,19 +196,21 @@ CREATE TABLE IF NOT EXISTS distribuicoes (
   UNIQUE (ano_ciclo, filial_id, segmento_id, produto_id)
 );
 
+-- Um item por grupo de carteira; carteiras_json guarda a composição usada na geração.
 CREATE TABLE IF NOT EXISTS distribuicao_itens (
   id                  INTEGER PRIMARY KEY,
   distribuicao_id     INTEGER NOT NULL REFERENCES distribuicoes(id) ON DELETE CASCADE,
-  carteira_id         INTEGER NOT NULL REFERENCES carteiras(id) ON DELETE RESTRICT,
-  gerente_id          INTEGER NOT NULL REFERENCES gerentes(id) ON DELETE RESTRICT,
+  grupo_carteira_id   INTEGER NOT NULL REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
+  gerente_id          INTEGER REFERENCES gerentes(id) ON DELETE RESTRICT,
+  carteiras_json      TEXT NOT NULL DEFAULT '[]',
   share_historico     REAL NOT NULL,
   share_tamanho       REAL NOT NULL,
   share_final         REAL NOT NULL,
   realizado_12m       INTEGER NOT NULL DEFAULT 0,
   meta_sugerida_anual INTEGER NOT NULL,
-  UNIQUE (distribuicao_id, carteira_id)
+  UNIQUE (distribuicao_id, grupo_carteira_id)
 );
-CREATE INDEX IF NOT EXISTS ix_itens_carteira ON distribuicao_itens(carteira_id);
+CREATE INDEX IF NOT EXISTS ix_itens_grupo ON distribuicao_itens(grupo_carteira_id);
 
 CREATE TABLE IF NOT EXISTS distribuicao_mensal (
   item_id        INTEGER NOT NULL REFERENCES distribuicao_itens(id) ON DELETE CASCADE,
@@ -157,14 +220,30 @@ CREATE TABLE IF NOT EXISTS distribuicao_mensal (
   PRIMARY KEY (item_id, mes)
 );
 
-CREATE TABLE IF NOT EXISTS homologacoes (
-  id             INTEGER PRIMARY KEY,
-  ano_ciclo      INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE RESTRICT,
-  filial_id      INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
-  homologado_em  TEXT NOT NULL,
-  homologado_por TEXT,
-  UNIQUE (ano_ciclo, filial_id)
+-- Fluxo da distribuição da agência no ciclo: RASCUNHO → ENVIADA (pela agência) → VALIDADA (pelo GRD).
+-- Sem linha = RASCUNHO. Cada passo fica em fluxo_eventos.
+CREATE TABLE IF NOT EXISTS fluxo_filial (
+  ano_ciclo     INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE RESTRICT,
+  filial_id     INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
+  status        TEXT NOT NULL CHECK (status IN ('RASCUNHO', 'ENVIADA', 'VALIDADA')),
+  enviado_em    TEXT,
+  enviado_por   TEXT,
+  validado_em   TEXT,
+  validado_por  TEXT,
+  atualizado_em TEXT NOT NULL,
+  PRIMARY KEY (ano_ciclo, filial_id)
 );
+
+CREATE TABLE IF NOT EXISTS fluxo_eventos (
+  id         INTEGER PRIMARY KEY,
+  ano_ciclo  INTEGER NOT NULL,
+  filial_id  INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
+  evento     TEXT NOT NULL CHECK (evento IN ('ENVIAR', 'VALIDAR', 'DEVOLVER', 'REABRIR')),
+  em         TEXT NOT NULL,
+  por        TEXT,
+  observacao TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fluxo_eventos ON fluxo_eventos(ano_ciclo, filial_id);
 
 CREATE TABLE IF NOT EXISTS import_logs (
   id                INTEGER PRIMARY KEY,
@@ -179,12 +258,14 @@ CREATE TABLE IF NOT EXISTS import_logs (
   usuario           TEXT
 );
 
--- Acesso: a identidade vem do Microsoft Entra ID; perfil e filiais são definidos aqui.
+-- Acesso: a identidade vem do Microsoft Entra ID; perfil e escopo são definidos aqui.
+-- Planejador agência: agências em usuario_filiais. GRD: agências cujo GRD vigente é grd_id.
 CREATE TABLE IF NOT EXISTS usuarios (
   id            INTEGER PRIMARY KEY,
   login         TEXT NOT NULL UNIQUE COLLATE NOCASE,
   nome          TEXT NOT NULL,
-  perfil        TEXT NOT NULL CHECK (perfil IN ('ADMINISTRADOR', 'PLANEJADOR_MASTER', 'PLANEJADOR_AGENCIA')),
+  perfil        TEXT NOT NULL CHECK (perfil IN ('ADMINISTRADOR', 'PLANEJADOR_MASTER', 'GRD', 'PLANEJADOR_AGENCIA')),
+  grd_id        INTEGER REFERENCES grds(id) ON DELETE RESTRICT,
   status        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
   entra_oid     TEXT UNIQUE,
   ultimo_acesso TEXT,
@@ -221,29 +302,122 @@ CREATE TABLE IF NOT EXISTS auditoria (
 CREATE INDEX IF NOT EXISTS ix_auditoria_em ON auditoria(em);
 `;
 
-// Colunas incluídas após a versão 1.0.0: bancos existentes recebem ALTER TABLE.
+// Colunas incluídas na versão 1.1.0 em tabelas que não são reconstruídas pela migração 2.
 const COLUNAS_NOVAS = [
-  ['homologacoes', 'homologado_por', 'TEXT'],
   ['import_logs', 'usuario', 'TEXT'],
 ];
 
-function migrar(db) {
+// Vínculos que já existiam antes do histórico (v1.1) recebem esta data de início.
+export const INICIO_DESCONHECIDO = '2000-01-01';
+
+const existeTabela = (db, nome) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(nome));
+const existeColuna = (db, tabela, coluna) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tabela}') WHERE name = ?`).get(coluna));
+
+// v1.0/v1.1 → v1.2: a meta passa a ser distribuída por grupo de carteira (o gerente fica no grupo),
+// as carteiras passam a pertencer à agência, o porte vira Porte I–VI e entram GRD e fluxo de validação.
+// As tabelas alteradas são reconstruídas (o SQLite não altera CHECK nem remove colunas). As distribuições
+// em andamento são descartadas: são regeradas pelo motor na primeira abertura de cada agência.
+function migrarParaV2(db) {
+  const antigas = ['filiais', 'grupos_carteira', 'carteiras', 'usuarios'].filter((t) => existeTabela(db, t));
+  const ts = new Date().toISOString();
+  db.exec('PRAGMA foreign_keys = OFF');
+  // Mantém o nome original nas FKs das demais tabelas ao renomear (elas passam a apontar para as novas).
+  db.exec('PRAGMA legacy_alter_table = ON');
+  db.exec('BEGIN');
+  try {
+    for (const t of antigas) {
+      for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(t)) {
+        db.exec(`DROP INDEX ${name}`);
+      }
+      db.exec(`ALTER TABLE ${t} RENAME TO ${t}_v1`);
+    }
+    for (const t of ['distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'homologacoes']) db.exec(`DROP TABLE IF EXISTS ${t}`);
+    db.exec(SCHEMA);
+
+    // O porte mudou de Pequeno/Médio/Grande para Porte I–VI: sem correspondência segura, fica em branco.
+    db.exec(`INSERT INTO filiais (id, codigo_filial, nome, cidade_uf, porte, grd_id, status)
+      SELECT id, codigo_filial, nome, cidade_uf, NULL, NULL, status FROM filiais_v1`);
+    // Gerente do grupo = o mais frequente entre as carteiras dele; segmento vazio = o das carteiras, se único.
+    db.exec(`INSERT INTO grupos_carteira (id, nome, filial_id, segmento_id, gerente_id, status)
+      SELECT g.id, g.nome, g.filial_id,
+        COALESCE(g.segmento_id, (SELECT CASE WHEN COUNT(DISTINCT c.segmento_id) = 1 THEN MIN(c.segmento_id) END
+          FROM carteiras_v1 c WHERE c.grupo_carteira_id = g.id)),
+        (SELECT c.gerente_id FROM carteiras_v1 c WHERE c.grupo_carteira_id = g.id
+          GROUP BY c.gerente_id ORDER BY COUNT(*) DESC, c.gerente_id LIMIT 1),
+        g.status
+      FROM grupos_carteira_v1 g`);
+    db.exec(`INSERT INTO carteiras (id, codigo_carteira, nome, filial_id, segmento_id, grupo_carteira_id,
+        qtd_associados_ativos, potencial_financeiro_estimado, status)
+      SELECT c.id, c.codigo_carteira, c.nome, g.filial_id, c.segmento_id, c.grupo_carteira_id,
+        c.qtd_associados_ativos, c.potencial_financeiro_estimado, c.status
+      FROM carteiras_v1 c JOIN grupos_carteira_v1 g ON g.id = c.grupo_carteira_id`);
+    const divergentes = db.prepare(`SELECT COUNT(*) AS n FROM carteiras_v1 c JOIN grupos_carteira g ON g.id = c.grupo_carteira_id
+      WHERE g.gerente_id IS NOT c.gerente_id`).get().n;
+    if (antigas.includes('usuarios')) {
+      db.exec(`INSERT INTO usuarios (id, login, nome, perfil, grd_id, status, entra_oid, ultimo_acesso, criado_em, atualizado_em)
+        SELECT id, login, nome, perfil, NULL, status, entra_oid, ultimo_acesso, criado_em, atualizado_em FROM usuarios_v1`);
+    }
+    db.prepare(`INSERT INTO vinculos_carteira_grupo (carteira_id, grupo_carteira_id, inicio, registrado_em, registrado_por)
+      SELECT id, grupo_carteira_id, ?, ?, 'migração 1.2' FROM carteiras WHERE grupo_carteira_id IS NOT NULL`).run(INICIO_DESCONHECIDO, ts);
+    db.prepare(`INSERT INTO vinculos_grupo_gerente (grupo_carteira_id, gerente_id, inicio, registrado_em, registrado_por)
+      SELECT id, gerente_id, ?, ?, 'migração 1.2' FROM grupos_carteira WHERE gerente_id IS NOT NULL`).run(INICIO_DESCONHECIDO, ts);
+    for (const t of antigas) db.exec(`DROP TABLE ${t}_v1`);
+
+    const falhas = db.prepare('PRAGMA foreign_key_check').all();
+    if (falhas.length) throw new Error(`Migração 1.2: ${falhas.length} referência(s) inválida(s) (ex.: tabela ${falhas[0].table}).`);
+    db.prepare("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)").run(ts, JSON.stringify({
+      versao: '1.2.0',
+      nota: 'Distribuições em andamento e homologações descartadas (o motor regera as sugestões por grupo). Porte das agências em branco (novo padrão Porte I–VI).',
+      carteiras_com_gerente_diferente_do_grupo: divergentes,
+    }));
+    db.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
+    db.exec('COMMIT');
+  } catch (erro) {
+    db.exec('ROLLBACK');
+    throw erro;
+  } finally {
+    db.exec('PRAGMA legacy_alter_table = OFF');
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+function migrarColunas(db) {
   for (const [tabela, coluna, tipo] of COLUNAS_NOVAS) {
-    const existe = db.prepare(`SELECT 1 FROM pragma_table_info('${tabela}') WHERE name = ?`).get(coluna);
-    if (!existe) db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${coluna} ${tipo}`);
+    if (existeTabela(db, tabela) && !existeColuna(db, tabela, coluna)) db.exec(`ALTER TABLE ${tabela} ADD COLUMN ${coluna} ${tipo}`);
   }
 }
 
 export function abrirBanco(arquivo) {
-  fs.mkdirSync(path.dirname(arquivo), { recursive: true });
+  if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const db = new DatabaseSync(arquivo);
+  const versao = db.prepare('PRAGMA user_version').get().user_version;
+  if (versao < VERSAO_ESQUEMA && existeTabela(db, 'carteiras') && existeColuna(db, 'carteiras', 'gerente_id')) {
+    migrarColunas(db);
+    migrarParaV2(db);
+  }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
-  migrar(db);
+  migrarColunas(db);
+  db.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return db;
 }
 
+// Transação; dentro de outra (ex.: importação linha a linha), vira um savepoint.
+let savepoints = 0;
 export function transacao(db, fn) {
+  if (db.isTransaction) {
+    const nome = `sp_${++savepoints}`;
+    db.exec(`SAVEPOINT ${nome}`);
+    try {
+      const resultado = fn();
+      db.exec(`RELEASE ${nome}`);
+      return resultado;
+    } catch (erro) {
+      db.exec(`ROLLBACK TO ${nome}`);
+      db.exec(`RELEASE ${nome}`);
+      throw erro;
+    }
+  }
   db.exec('BEGIN');
   try {
     const resultado = fn();

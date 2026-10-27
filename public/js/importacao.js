@@ -11,7 +11,7 @@ export async function telaImportacao(raiz, ctx, params) {
       <div>
         <h1>Importação de dados</h1>
         <p class="sub">Cargas em CSV ou XLSX com pré-validação, mapeamento de colunas e log de erros. Nada é gravado antes de você confirmar.
-          Para importar cadastros (filiais, gerentes, carteiras…), use o botão Importar de cada cadastro.</p>
+          Para importar cadastros (agências, GRDs, gerentes, carteiras, grupos…), use o botão Importar de cada cadastro.</p>
       </div>
     </header>
     <section class="tipos-carga" role="tablist">

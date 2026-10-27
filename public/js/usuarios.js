@@ -1,25 +1,26 @@
 import { get, post, put, patch, del } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarDataHora, lerPreferencia, gravarPreferencia } from './ui.js';
 
-// O que cada perfil faz, para a aba "Perfis e permissões" (espelha src/acesso.js).
+// O que cada perfil faz, para a aba "Perfis e permissões" (espelha src/acesso.js e o fluxo em src/mesa.js).
+const PERFIS_ORDEM = ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'GRD', 'PLANEJADOR_AGENCIA'];
 const RECURSOS = [
-  ['Painel do ciclo', 'todas', 'todas', 'filiais vinculadas'],
-  ['Mesa de distribuição: consultar', 'todas', 'todas', 'filiais vinculadas'],
-  ['Mesa: editar, redistribuir e salvar', '✓', '—', '✓'],
-  ['Homologar a distribuição da filial', '✓', '—', '✓'],
-  ['Reabrir filial homologada', '✓', '✓', '—'],
-  ['Metas da Matriz (consultar, importar, excluir)', '✓', '✓', '—'],
-  ['Parâmetros do ciclo e regeração de sugestões', '✓', '✓', '—'],
-  ['Importação de dados (metas, histórico, posição)', '✓', '✓', '—'],
-  ['Cadastros (filiais, segmentos, gerentes, carteiras, produtos)', '✓', '✓', '—'],
-  ['Usuários, perfis e auditoria', '✓', '—', '—'],
+  ['Painel do ciclo e Mesa: consultar', 'todas', 'todas', 'agências sob gestão', 'agências vinculadas'],
+  ['Mesa: editar e salvar no rascunho', '✓', '—', '✓', '✓'],
+  ['Enviar a distribuição para validação do GRD', '✓', '—', '—', '✓'],
+  ['Mesa: ajustar a distribuição enviada', '✓', '—', '✓', '—'],
+  ['Validar (o enviado ou direto a sugestão) / devolver', '✓', '—', '✓', '—'],
+  ['Reabrir agência validada', '✓', '✓', '—', '—'],
+  ['Metas da Matriz, parâmetros do ciclo e importação de dados', '✓', '✓', '—', '—'],
+  ['Cadastros (agências, GRDs, gerentes, carteiras, grupos, produtos)', '✓', '✓', '—', '—'],
+  ['Exportar para Power BI', '✓', '✓', '—', '—'],
+  ['Usuários, perfis e auditoria', '✓', '—', '—', '—'],
 ];
 
 const ABAS = { usuarios: 'Usuários', perfis: 'Perfis e permissões', auditoria: 'Auditoria' };
 
 export async function telaUsuarios(raiz, ctx) {
   const perfis = ctx.meta.perfis;
-  const s = { aba: lerPreferencia('usu.aba', 'usuarios'), busca: '', usuarios: [], filiais: [] };
+  const s = { aba: lerPreferencia('usu.aba', 'usuarios'), busca: '', usuarios: [], filiais: [], grds: [] };
   if (!ABAS[s.aba]) s.aba = 'usuarios';
 
   raiz.innerHTML = `
@@ -27,7 +28,7 @@ export async function telaUsuarios(raiz, ctx) {
       <div>
         <h1>Usuários e acessos</h1>
         <p class="sub">${ctx.sessao.modo === 'entra'
-          ? 'O login é feito pelo Microsoft Entra ID; aqui se define quem pode entrar, com qual perfil e em quais filiais.'
+          ? 'O login é feito pelo Microsoft Entra ID; aqui se define quem pode entrar, com qual perfil e em quais agências.'
           : ctx.sessao.modo === 'simulado' ? 'Modo de desenvolvimento: o login é simulado. Em produção o login é feito pelo Microsoft Entra ID.'
             : 'Atenção: a autenticação está desativada nesta instalação — os perfis só valem com o Microsoft Entra ID configurado.'}</p>
       </div>
@@ -55,26 +56,28 @@ export async function telaUsuarios(raiz, ctx) {
 
   // ---------------- Usuários ----------------
   async function carregarUsuarios() {
-    [s.usuarios, s.filiais] = await Promise.all([get('/api/usuarios'), get('/api/cad/filiais')]);
+    [s.usuarios, s.filiais, s.grds] = await Promise.all([get('/api/usuarios'), get('/api/cad/filiais'), get('/api/cad/grds')]);
     corpo.innerHTML = `
       <div class="lista-cab">
-        <input type="search" id="usu-busca" placeholder="Buscar por nome, login ou filial…" value="${esc(s.busca)}" aria-label="Buscar">
+        <input type="search" id="usu-busca" placeholder="Buscar por nome, login ou agência…" value="${esc(s.busca)}" aria-label="Buscar">
         <button class="btn btn-primario" id="usu-novo">Novo usuário</button>
       </div>
       <div class="tabela-wrap"><table class="tabela">
-        <thead><tr><th>Nome</th><th>Login (Entra ID)</th><th>Perfil</th><th>Filiais</th><th>Status</th><th>Último acesso</th><th></th></tr></thead>
+        <thead><tr><th>Nome</th><th>Login (Entra ID)</th><th>Perfil</th><th>Agências</th><th>Status</th><th>Último acesso</th><th></th></tr></thead>
         <tbody></tbody>
       </table></div>`;
     const tbody = corpo.querySelector('tbody');
     const desenhar = () => {
       const termo = s.busca.trim().toLowerCase();
-      const visiveis = s.usuarios.filter((u) => !termo || [u.nome, u.login, perfis[u.perfil].rotulo, ...u.filiais_detalhe.map((f) => `${f.codigo_filial} ${f.nome}`)]
+      const visiveis = s.usuarios.filter((u) => !termo || [u.nome, u.login, perfis[u.perfil].rotulo, u.grd_nome ?? '', ...u.filiais_detalhe.map((f) => `${f.codigo_filial} ${f.nome}`)]
         .some((t) => t.toLowerCase().includes(termo)));
       tbody.innerHTML = visiveis.length ? visiveis.map((u) => `<tr class="${u.status === 'INATIVO' ? 'inativo' : ''}">
         <td>${esc(u.nome)}${u.id === ctx.sessao.usuario.id ? ' <span class="selo">você</span>' : ''}</td>
         <td>${esc(u.login)}${u.entra_oid || ctx.sessao.modo !== 'entra' ? '' : ' <span class="muted" title="O vínculo com a conta do Entra ID é feito no primeiro acesso.">(aguardando 1º acesso)</span>'}</td>
         <td>${esc(perfis[u.perfil].rotulo)}</td>
-        <td>${u.perfil === 'PLANEJADOR_AGENCIA' ? esc(u.filiais_detalhe.map((f) => f.codigo_filial).join(', ')) || '<span class="txt-erro">nenhuma</span>' : '<span class="muted">todas</span>'}</td>
+        <td>${['PLANEJADOR_AGENCIA', 'GRD'].includes(u.perfil)
+          ? `${u.perfil === 'GRD' ? `<span class="muted">GRD ${esc(u.grd_nome ?? '?')}:</span> ` : ''}${esc(u.filiais_detalhe.map((f) => f.codigo_filial).join(', ')) || '<span class="txt-erro">nenhuma</span>'}`
+          : '<span class="muted">todas</span>'}</td>
         <td><span class="selo ${u.status === 'ATIVO' ? 'selo-ok' : ''}">${u.status === 'ATIVO' ? 'Ativo' : 'Inativo'}</span></td>
         <td>${esc(formatarDataHora(u.ultimo_acesso)) || '<span class="muted">nunca</span>'}</td>
         <td class="acoes-linha">
@@ -130,10 +133,15 @@ export async function telaUsuarios(raiz, ctx) {
               `<option value="${k}"${k === (u?.perfil ?? 'PLANEJADOR_AGENCIA') ? ' selected' : ''}>${esc(p.rotulo)}</option>`).join('')}</select>
               <small class="muted" data-descricao></small>
             </label>
+            <label class="campo campo-largo" data-grd>Cadastro de GRD *
+              <select name="grd_id"><option value="">—</option>${s.grds.filter((g) => g.status === 'ATIVO' || g.id === u?.grd_id).map((g) =>
+                `<option value="${g.id}"${g.id === u?.grd_id ? ' selected' : ''}>${esc(g.matricula)} · ${esc(g.nome)}${g.agencias ? ` (${esc(g.agencias)})` : ' (sem agências)'}</option>`).join('')}</select>
+              <small class="muted">O GRD enxerga as agências sob a gestão deste cadastro; as trocas de agência são feitas em Cadastros → Gerentes Regionais.</small>
+            </label>
             <fieldset class="campo campo-largo" data-filiais>
-              <legend>Filiais que distribui *</legend>
+              <legend>Agências que distribui *</legend>
               <div class="lista-filiais">${opcoesFiliais.map((f) => `<label><input type="checkbox" name="filial" value="${f.id}"${filiaisDoUsuario.has(f.id) ? ' checked' : ''}>
-                ${esc(f.codigo_filial)} · ${esc(f.nome)}${f.status === 'INATIVO' ? ' (inativa)' : ''}</label>`).join('') || '<span class="muted">Nenhuma filial cadastrada.</span>'}</div>
+                ${esc(f.codigo_filial)} · ${esc(f.nome)}${f.status === 'INATIVO' ? ' (inativa)' : ''}</label>`).join('') || '<span class="muted">Nenhuma agência cadastrada.</span>'}</div>
             </fieldset>
           </div>
           <p class="erro-form" hidden></p>
@@ -145,6 +153,7 @@ export async function telaUsuarios(raiz, ctx) {
           const perfil = form.elements.perfil.value;
           form.querySelector('[data-descricao]').textContent = perfis[perfil].descricao;
           form.querySelector('[data-filiais]').hidden = perfil !== 'PLANEJADOR_AGENCIA';
+          form.querySelector('[data-grd]').hidden = perfil !== 'GRD';
         };
         atualizarPerfil();
         form.elements.perfil.addEventListener('change', atualizarPerfil);
@@ -157,6 +166,7 @@ export async function telaUsuarios(raiz, ctx) {
             nome: form.elements.nome.value,
             perfil: form.elements.perfil.value,
             filiais: [...form.querySelectorAll('input[name="filial"]:checked')].map((c) => Number(c.value)),
+            grd_id: form.elements.grd_id.value ? Number(form.elements.grd_id.value) : null,
             desvincular: Boolean(form.elements.desvincular?.checked),
           };
           try {
@@ -178,7 +188,7 @@ export async function telaUsuarios(raiz, ctx) {
 
   // ---------------- Perfis ----------------
   function renderPerfis() {
-    const chaves = ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'PLANEJADOR_AGENCIA'];
+    const chaves = PERFIS_ORDEM;
     corpo.innerHTML = `
       <div class="cartoes-perfis">${chaves.map((k) => `<p><strong>${esc(perfis[k].rotulo)}:</strong> ${esc(perfis[k].descricao)}</p>`).join('')}</div>
       <div class="tabela-wrap"><table class="tabela matriz-perfis">
@@ -186,7 +196,7 @@ export async function telaUsuarios(raiz, ctx) {
         <tbody>${RECURSOS.map(([nome, ...valores]) => `<tr><td>${esc(nome)}</td>${valores.map((v) => `<td class="${v === '—' ? 'muted' : ''}">${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
       <p class="sub">As permissões são verificadas pelo servidor em cada operação; a interface apenas esconde o que o perfil não pode usar.
-        Toda alteração fica registrada na aba Auditoria.</p>`;
+        Toda alteração fica registrada na aba Auditoria. Fluxo da distribuição: a agência distribui e envia → o GRD ajusta, valida ou devolve → o planejamento pode reabrir uma agência validada.</p>`;
   }
 
   // ---------------- Auditoria ----------------

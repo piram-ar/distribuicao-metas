@@ -12,19 +12,26 @@ export const PERFIS = {
     rotulo: 'Planejador master',
     descricao: 'Regras do planejamento, metas da cooperativa, produtos, cadastros e cargas. Acompanha todas as filiais e reabre homologações.',
   },
+  GRD: {
+    rotulo: 'GRD (Gerente Regional)',
+    descricao: 'Acompanha as agências sob sua gestão: ajusta os números lançados pela agência ou sugeridos pelo modelo, valida ou devolve a distribuição.',
+  },
   PLANEJADOR_AGENCIA: {
     rotulo: 'Planejador agência',
-    descricao: 'Distribui e homologa as metas das filiais vinculadas a ele.',
+    descricao: 'Distribui as metas das agências vinculadas a ele entre os grupos de carteira e envia para a validação do GRD.',
   },
 };
 
 // Permissão → perfis que a possuem. O servidor valida cada rota com esta tabela;
 // a interface usa a mesma lista apenas para esconder o que o perfil não pode usar.
+// A etapa do fluxo (rascunho/enviada/validada) restringe ainda mais a edição: ver src/mesa.js (exigirEdicao).
 const MATRIZ = {
-  'painel.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'PLANEJADOR_AGENCIA'],
-  'mesa.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'PLANEJADOR_AGENCIA'],
-  'mesa.editar': ['ADMINISTRADOR', 'PLANEJADOR_AGENCIA'],
-  'mesa.homologar': ['ADMINISTRADOR', 'PLANEJADOR_AGENCIA'],
+  'painel.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'GRD', 'PLANEJADOR_AGENCIA'],
+  'mesa.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER', 'GRD', 'PLANEJADOR_AGENCIA'],
+  'mesa.editar': ['ADMINISTRADOR', 'GRD', 'PLANEJADOR_AGENCIA'],
+  'mesa.enviar': ['ADMINISTRADOR', 'PLANEJADOR_AGENCIA'],
+  'mesa.validar': ['ADMINISTRADOR', 'GRD'],
+  'mesa.devolver': ['ADMINISTRADOR', 'GRD'],
   'mesa.reabrir': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'metas.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'metas.editar': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
@@ -33,6 +40,7 @@ const MATRIZ = {
   'importacao': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'cadastros.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'cadastros.editar': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
+  'exportacao': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'usuarios': ['ADMINISTRADOR'],
   'auditoria': ['ADMINISTRADOR'],
   'admin.exemplo': ['ADMINISTRADOR'],
@@ -49,34 +57,38 @@ export function exigir(usuario, permissao) {
   if (!pode(usuario, permissao)) throw new ErroNegocio(403, 'Seu perfil não tem permissão para esta operação.');
 }
 
-// Filiais que o usuário pode ver na Mesa e no Painel: null = todas.
+// Agências que o usuário pode ver na Mesa e no Painel: null = todas.
+// Planejador agência: as vinculadas ao usuário. GRD: as que estão hoje sob a gestão dele.
 export function filiaisPermitidas(usuario) {
-  return usuario.perfil === 'PLANEJADOR_AGENCIA' ? new Set(usuario.filiais) : null;
+  return ['PLANEJADOR_AGENCIA', 'GRD'].includes(usuario.perfil) ? new Set(usuario.filiais) : null;
 }
 
 export function exigirFilial(usuario, filialId) {
   const permitidas = filiaisPermitidas(usuario);
-  if (permitidas && !permitidas.has(filialId)) throw new ErroNegocio(403, 'Você não tem acesso a esta filial.');
+  if (permitidas && !permitidas.has(filialId)) throw new ErroNegocio(403, 'Você não tem acesso a esta agência.');
 }
 
 // ---------------------------------------------------------------- Usuários
 
-function filiaisDe(db, usuarioId) {
-  return db.prepare('SELECT filial_id FROM usuario_filiais WHERE usuario_id = ? ORDER BY filial_id').all(usuarioId).map((r) => r.filial_id);
+// Agências do usuário: vínculo direto (planejador agência) ou as do GRD vigente (perfil GRD).
+function filiaisDetalhe(db, u) {
+  if (u.perfil === 'GRD') {
+    return db.prepare('SELECT id, codigo_filial, nome FROM filiais WHERE grd_id = ? ORDER BY codigo_filial').all(u.grd_id ?? -1);
+  }
+  return db.prepare(`SELECT f.id, f.codigo_filial, f.nome FROM usuario_filiais uf JOIN filiais f ON f.id = uf.filial_id
+    WHERE uf.usuario_id = ? ORDER BY f.codigo_filial`).all(u.id);
 }
 
 export function obterUsuario(db, id) {
   const u = db.prepare('SELECT * FROM usuarios WHERE id = ?').get(id);
-  return u ? { ...u, filiais: filiaisDe(db, u.id) } : null;
+  return u ? { ...u, filiais: filiaisDetalhe(db, u).map((f) => f.id) } : null;
 }
 
 export function listarUsuarios(db) {
-  const usuarios = db.prepare('SELECT * FROM usuarios ORDER BY nome COLLATE NOCASE').all();
-  const vinculos = db.prepare(`SELECT uf.usuario_id, f.id, f.codigo_filial, f.nome FROM usuario_filiais uf
-    JOIN filiais f ON f.id = uf.filial_id ORDER BY f.codigo_filial`).all();
-  return usuarios.map((u) => {
-    const proprias = vinculos.filter((v) => v.usuario_id === u.id);
-    return { ...u, filiais: proprias.map((v) => v.id), filiais_detalhe: proprias.map(({ id, codigo_filial, nome }) => ({ id, codigo_filial, nome })) };
+  return db.prepare(`SELECT u.*, r.matricula AS grd_matricula, r.nome AS grd_nome FROM usuarios u
+    LEFT JOIN grds r ON r.id = u.grd_id ORDER BY u.nome COLLATE NOCASE`).all().map((u) => {
+    const detalhe = filiaisDetalhe(db, u);
+    return { ...u, filiais: detalhe.map((f) => f.id), filiais_detalhe: detalhe };
   });
 }
 
@@ -95,17 +107,25 @@ function validarEntrada(db, corpo, atual = null) {
   if (!login) throw new ErroNegocio(422, 'O login é obrigatório.');
   if (!nome) throw new ErroNegocio(422, 'O nome é obrigatório.');
   if (!PERFIS[perfil]) throw new ErroNegocio(422, 'Perfil inválido.');
-  let filiais = corpo.filiais !== undefined ? corpo.filiais : atual?.filiais ?? [];
-  if (!Array.isArray(filiais)) throw new ErroNegocio(422, 'Filiais inválidas.');
+  let filiais = corpo.filiais !== undefined ? corpo.filiais : atual?.perfil === 'PLANEJADOR_AGENCIA' ? atual.filiais : [];
+  if (!Array.isArray(filiais)) throw new ErroNegocio(422, 'Agências inválidas.');
   filiais = [...new Set(filiais.map(Number))];
   if (perfil !== 'PLANEJADOR_AGENCIA') filiais = [];
-  else if (!filiais.length) throw new ErroNegocio(422, 'Vincule ao menos uma filial ao planejador agência.');
+  else if (!filiais.length) throw new ErroNegocio(422, 'Vincule ao menos uma agência ao planejador agência.');
   for (const id of filiais) {
     if (!Number.isSafeInteger(id) || !db.prepare('SELECT 1 FROM filiais WHERE id = ?').get(id)) {
-      throw new ErroNegocio(422, 'Filial vinculada não encontrada.');
+      throw new ErroNegocio(422, 'Agência vinculada não encontrada.');
     }
   }
-  return { login, nome, perfil, filiais };
+  // O GRD enxerga as agências que estão sob a gestão do cadastro de GRD indicado.
+  let grdId = null;
+  if (perfil === 'GRD') {
+    grdId = Number(corpo.grd_id !== undefined ? corpo.grd_id : atual?.grd_id);
+    if (!Number.isSafeInteger(grdId) || !db.prepare('SELECT 1 FROM grds WHERE id = ?').get(grdId)) {
+      throw new ErroNegocio(422, 'Indique o cadastro de GRD correspondente a este usuário.');
+    }
+  }
+  return { login, nome, perfil, filiais, grdId };
 }
 
 function gravarFiliais(db, usuarioId, filiais) {
@@ -129,8 +149,8 @@ export function criarUsuario(db, corpo) {
   const dados = validarEntrada(db, corpo);
   exigirLoginLivre(db, dados.login);
   return transacao(db, () => {
-    const { lastInsertRowid } = db.prepare('INSERT INTO usuarios (login, nome, perfil, criado_em) VALUES (?, ?, ?, ?)')
-      .run(dados.login, dados.nome, dados.perfil, agora());
+    const { lastInsertRowid } = db.prepare('INSERT INTO usuarios (login, nome, perfil, grd_id, criado_em) VALUES (?, ?, ?, ?, ?)')
+      .run(dados.login, dados.nome, dados.perfil, dados.grdId, agora());
     gravarFiliais(db, Number(lastInsertRowid), dados.filiais);
     return obterUsuario(db, Number(lastInsertRowid));
   });
@@ -146,8 +166,8 @@ export function atualizarUsuario(db, id, corpo) {
     // Trocar o login (ou pedir explicitamente) desfaz o vínculo com a conta do Entra ID:
     // o próximo acesso vincula de novo pelo login.
     const oid = dados.login === atual.login && corpo.desvincular !== true ? atual.entra_oid : null;
-    db.prepare('UPDATE usuarios SET login = ?, nome = ?, perfil = ?, entra_oid = ?, atualizado_em = ? WHERE id = ?')
-      .run(dados.login, dados.nome, dados.perfil, oid, agora(), id);
+    db.prepare('UPDATE usuarios SET login = ?, nome = ?, perfil = ?, grd_id = ?, entra_oid = ?, atualizado_em = ? WHERE id = ?')
+      .run(dados.login, dados.nome, dados.perfil, dados.grdId, oid, agora(), id);
     gravarFiliais(db, id, dados.filiais);
     if (oid !== atual.entra_oid) db.prepare('DELETE FROM sessoes WHERE usuario_id = ?').run(id);
     return obterUsuario(db, id);

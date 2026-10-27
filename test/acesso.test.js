@@ -19,17 +19,22 @@ function novoBanco() {
 const idFilial = (db, codigo) => db.prepare('SELECT id FROM filiais WHERE codigo_filial = ?').get(codigo).id;
 const usuario = (db, login) => acesso.obterUsuario(db, db.prepare('SELECT id FROM usuarios WHERE login = ?').get(login).id);
 
-test('matriz de perfis: master não distribui, agência não mexe em metas e cadastros', () => {
+test('matriz de perfis: master não distribui, agência envia, GRD valida', () => {
   const p = (perfil) => ({ perfil, filiais: [] });
   assert.ok(acesso.pode(p('ADMINISTRADOR'), 'usuarios'));
   assert.ok(acesso.pode(p('PLANEJADOR_MASTER'), 'metas.editar'));
   assert.ok(acesso.pode(p('PLANEJADOR_MASTER'), 'mesa.reabrir'));
+  assert.ok(acesso.pode(p('PLANEJADOR_MASTER'), 'exportacao'));
   assert.ok(!acesso.pode(p('PLANEJADOR_MASTER'), 'mesa.editar'));
   assert.ok(!acesso.pode(p('PLANEJADOR_MASTER'), 'usuarios'));
-  assert.ok(acesso.pode(p('PLANEJADOR_AGENCIA'), 'mesa.homologar'));
-  for (const perm of ['metas.editar', 'parametros.editar', 'cadastros.ver', 'importacao', 'mesa.reabrir', 'usuarios']) {
+  assert.ok(acesso.pode(p('PLANEJADOR_AGENCIA'), 'mesa.enviar'));
+  assert.ok(!acesso.pode(p('PLANEJADOR_AGENCIA'), 'mesa.validar'));
+  for (const perm of ['metas.editar', 'parametros.editar', 'cadastros.ver', 'importacao', 'mesa.reabrir', 'usuarios', 'exportacao']) {
     assert.ok(!acesso.pode(p('PLANEJADOR_AGENCIA'), perm), perm);
+    assert.ok(!acesso.pode(p('GRD'), perm), perm);
   }
+  for (const perm of ['mesa.editar', 'mesa.validar', 'mesa.devolver']) assert.ok(acesso.pode(p('GRD'), perm), perm);
+  assert.ok(!acesso.pode(p('GRD'), 'mesa.enviar'));
   assert.throws(() => acesso.pode(p('ADMINISTRADOR'), 'inexistente'));
 });
 
@@ -39,7 +44,7 @@ test('cadastro de usuários: login normalizado, filial obrigatória para agênci
   assert.equal(u.login, 'maria.silva@coop.com.br');
   assert.deepEqual(u.filiais, [idFilial(db, '0102')]);
   assert.throws(() => acesso.criarUsuario(db, { login: 'MARIA.SILVA@coop.com.br', nome: 'Outra', perfil: 'PLANEJADOR_MASTER' }), /Já existe/);
-  assert.throws(() => acesso.criarUsuario(db, { login: 'x@coop.com.br', nome: 'X', perfil: 'PLANEJADOR_AGENCIA', filiais: [] }), /ao menos uma filial/);
+  assert.throws(() => acesso.criarUsuario(db, { login: 'x@coop.com.br', nome: 'X', perfil: 'PLANEJADOR_AGENCIA', filiais: [] }), /ao menos uma agência/);
   assert.throws(() => acesso.criarUsuario(db, { login: 'sem-arroba', nome: 'X', perfil: 'PLANEJADOR_MASTER' }), /formato/);
   // Master não guarda filiais.
   assert.deepEqual(acesso.atualizarUsuario(db, u.id, { perfil: 'PLANEJADOR_MASTER' }).filiais, []);
@@ -134,7 +139,7 @@ async function entrarSimulado(srv, db, login) {
   return cookieDe(resposta.headers.getSetCookie(), 'metas_sessao');
 }
 
-test('rotas: sessão obrigatória, CSRF, escopo por filial do planejador agência e bloqueios do master', async () => {
+test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência → GRD e bloqueios do master', async () => {
   const db = novoBanco();
   const srv = await subirServidor(db, { modo: 'simulado' });
   try {
@@ -152,13 +157,30 @@ test('rotas: sessão obrigatória, CSRF, escopo por filial do planejador agênci
     assert.equal((await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f1}`, { cookie: agencia })).status, 200);
     assert.equal((await srv.chamar('GET', '/api/cad/filiais', { cookie: agencia })).status, 403);
     assert.equal((await srv.chamar('POST', '/api/ciclos', { cookie: agencia, corpo: { ano: 2030 } })).status, 403);
-    assert.equal((await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f2 } })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/mesa/enviar', { cookie: agencia, corpo: { ano: ANO, filial_id: f2 } })).status, 403);
     // Sem o cabeçalho anti-CSRF, nenhuma alteração passa.
-    assert.equal((await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 }, semCabecalho: true })).status, 403);
-    const homologada = await srv.chamar('POST', '/api/mesa/homologar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } });
-    assert.equal(homologada.status, 200);
-    assert.equal(homologada.dados.homologacao.homologado_por, 'agencia.0101@exemplo.coop');
+    assert.equal((await srv.chamar('POST', '/api/mesa/enviar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 }, semCabecalho: true })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/mesa/validar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } })).status, 403);
+    const enviada = await srv.chamar('POST', '/api/mesa/enviar', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } });
+    assert.equal(enviada.status, 200);
+    assert.equal(enviada.dados.fluxo.enviado_por, 'agencia.0101@exemplo.coop');
+    // Enviada: a agência não altera mais a distribuição.
+    const parF1 = enviada.dados.pares[0];
+    const distF1 = await srv.chamar('GET', `/api/mesa/distribuicao?ano=${ANO}&filial_id=${f1}&segmento_id=${parF1.segmento_id}&produto_id=${parF1.produto_id}`, { cookie: agencia });
+    const itens = distF1.dados.itens.map((i) => ({ grupo_id: i.grupo_id, meses: i.meses }));
+    assert.equal((await srv.chamar('PUT', `/api/mesa/distribuicao/${distF1.dados.id}`, { cookie: agencia, corpo: { itens } })).status, 409);
+
+    // GRD: vê as duas agências que gere, ajusta e valida; não acessa cadastros.
+    const grd = await entrarSimulado(srv, db, 'grd@exemplo.coop');
+    assert.deepEqual((await srv.chamar('GET', '/api/mesa/filiais', { cookie: grd })).dados.map((f) => f.codigo_filial), ['0101', '0102']);
+    assert.equal((await srv.chamar('GET', '/api/cad/filiais', { cookie: grd })).status, 403);
+    assert.equal((await srv.chamar('PUT', `/api/mesa/distribuicao/${distF1.dados.id}`, { cookie: grd, corpo: { itens } })).status, 200);
+    assert.equal((await srv.chamar('POST', '/api/mesa/devolver', { cookie: grd, corpo: { ano: ANO, filial_id: f1 } })).status, 422);
+    const validada = await srv.chamar('POST', '/api/mesa/validar', { cookie: grd, corpo: { ano: ANO, filial_id: f1 } });
+    assert.equal(validada.status, 200);
+    assert.equal(validada.dados.fluxo.validado_por, 'grd@exemplo.coop');
     assert.equal((await srv.chamar('POST', '/api/mesa/reabrir', { cookie: agencia, corpo: { ano: ANO, filial_id: f1 } })).status, 403);
+    assert.equal((await srv.chamar('POST', '/api/mesa/reabrir', { cookie: grd, corpo: { ano: ANO, filial_id: f1 } })).status, 403);
 
     const master = await entrarSimulado(srv, db, 'master@exemplo.coop');
     assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: master })).dados.length, 2);
@@ -174,7 +196,7 @@ test('rotas: sessão obrigatória, CSRF, escopo por filial do planejador agênci
     assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: agencia })).status, 401);
 
     const acoes = db.prepare('SELECT acao FROM auditoria').all().map((a) => a.acao);
-    assert.ok(acoes.includes('LOGIN') && acoes.includes('ACESSO_NEGADO') && acoes.includes('POST /api/mesa/homologar'));
+    assert.ok(acoes.includes('LOGIN') && acoes.includes('ACESSO_NEGADO') && acoes.includes('POST /api/mesa/enviar') && acoes.includes('POST /api/mesa/validar'));
   } finally {
     await srv.fechar();
   }

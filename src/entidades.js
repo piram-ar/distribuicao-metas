@@ -3,27 +3,55 @@
 //  - `codigo`: coluna que identifica o registro quando outro cadastro o referencia na importação.
 //  - `chave`: chave natural usada pela importação para decidir entre incluir e atualizar.
 //  - `coluna` (em campos ref): nome da coluna no arquivo de importação, que recebe o código do registro.
+//  - `vinculo` (em campos ref): a troca é registrada no histórico de vínculos (src/vinculos.js), com a
+//    data informada no campo virtual `vigencia`.
+//  - `calculadas`: colunas só de leitura devolvidas pela listagem.
 
 const STATUS = {
   nome: 'status', rotulo: 'Status', tipo: 'enum', padrao: 'ATIVO', exemplo: 'ATIVO',
   opcoes: { ATIVO: 'Ativo', INATIVO: 'Inativo' },
 };
 
+// Campo virtual (não é coluna): data de início dos vínculos alterados no formulário ou na linha importada.
+const VIGENCIA = {
+  nome: 'vigencia', rotulo: 'Vigência das mudanças de vínculo', tipo: 'data', virtual: true, coluna: 'data_vigencia',
+  exemplo: '01/10/2026', ajuda: 'Data a partir da qual vale a troca de vínculo. Vazio = hoje.',
+};
+
+export const PORTES = {
+  PORTE_I: 'Porte I', PORTE_II: 'Porte II', PORTE_III: 'Porte III',
+  PORTE_IV: 'Porte IV', PORTE_V: 'Porte V', PORTE_VI: 'Porte VI',
+};
+
 export const ENTIDADES = {
   filiais: {
-    titulo: 'Filiais', singular: 'Filial', rotulo: ['codigo_filial', 'nome'],
+    titulo: 'Agências', singular: 'Agência', genero: 'a', rotulo: ['codigo_filial', 'nome'],
     codigo: 'codigo_filial', chave: ['codigo_filial'],
-    vinculos: 'gerentes, grupos de carteira, metas ou histórico',
+    vinculos: 'gerentes, grupos, carteiras, metas ou histórico',
     campos: [
       { nome: 'codigo_filial', rotulo: 'Código', tipo: 'texto', obrigatorio: true, exemplo: '0103' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Agência Lago Azul' },
       { nome: 'cidade_uf', rotulo: 'Cidade/UF', tipo: 'texto', exemplo: 'Marechal Cândido Rondon/PR' },
-      { nome: 'porte', rotulo: 'Porte', tipo: 'enum', exemplo: 'PEQUENO', opcoes: { PEQUENO: 'Pequeno', MEDIO: 'Médio', GRANDE: 'Grande' } },
+      { nome: 'porte', rotulo: 'Porte', tipo: 'enum', exemplo: 'Porte III', opcoes: PORTES },
+      { nome: 'grd_id', rotulo: 'GRD', tipo: 'ref', ref: 'grds', coluna: 'matricula_grd', exemplo: '30101', vinculo: 'filial_grd' },
+      STATUS,
+      VIGENCIA,
+    ],
+  },
+  grds: {
+    titulo: 'Gerentes Regionais (GRD)', singular: 'GRD', genero: 'o', rotulo: ['matricula', 'nome'],
+    codigo: 'matricula', chave: ['matricula'],
+    vinculos: 'agências ou usuários',
+    calculadas: [{ nome: 'agencias', rotulo: 'Agências sob gestão' }],
+    campos: [
+      { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: '30101' },
+      { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Marcos Regional' },
+      { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: 'marcos.regional@coop.exemplo' },
       STATUS,
     ],
   },
   segmentos: {
-    titulo: 'Segmentos', singular: 'Segmento', rotulo: ['codigo', 'nome'],
+    titulo: 'Segmentos', singular: 'Segmento', genero: 'o', rotulo: ['codigo', 'nome'],
     codigo: 'codigo', chave: ['codigo'],
     vinculos: 'gerentes, carteiras, grupos ou metas',
     campos: [
@@ -34,46 +62,54 @@ export const ENTIDADES = {
     ],
   },
   gerentes: {
-    titulo: 'Gerentes de Negócio', singular: 'Gerente', rotulo: ['matricula', 'nome'],
+    titulo: 'Gerentes de Negócio', singular: 'Gerente', genero: 'o', rotulo: ['matricula', 'nome'],
     codigo: 'matricula', chave: ['matricula'],
-    vinculos: 'carteiras ou distribuições de metas',
+    vinculos: 'grupos de carteira ou distribuições de metas',
+    calculadas: [{ nome: 'grupos', rotulo: 'Grupos atuais' }],
     campos: [
       { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: '10612' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Fernanda Lima' },
       { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: 'fernanda.lima@coop.exemplo' },
-      { nome: 'filial_id', rotulo: 'Filial', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
+      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
       { nome: 'segmento_principal_id', rotulo: 'Segmento principal', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento_principal', exemplo: 'PF-VAR' },
       STATUS,
     ],
   },
-  grupos_carteira: {
-    titulo: 'Grupos de Carteira', singular: 'Grupo de Carteira', rotulo: ['nome'],
-    codigo: 'nome', chave: ['filial_id', 'nome'],
-    vinculos: 'carteiras',
-    campos: [
-      { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Varejo Bairros Centro' },
-      { nome: 'filial_id', rotulo: 'Filial', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
-      { nome: 'segmento_id', rotulo: 'Segmento', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento', exemplo: 'PF-VAR' },
-      STATUS,
-    ],
-  },
   carteiras: {
-    titulo: 'Carteiras de Associados', singular: 'Carteira', rotulo: ['codigo_carteira', 'nome'],
+    titulo: 'Carteiras de Associados', singular: 'Carteira', genero: 'a', rotulo: ['codigo_carteira', 'nome'],
     codigo: 'codigo_carteira', chave: ['codigo_carteira'],
-    vinculos: 'histórico, posições ou distribuições de metas',
+    vinculos: 'histórico, posições ou vínculos com grupos',
     campos: [
       { nome: 'codigo_carteira', rotulo: 'Código', tipo: 'texto', obrigatorio: true, maiusculo: true, exemplo: 'C0101-09' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Varejo Centro III' },
-      { nome: 'grupo_carteira_id', rotulo: 'Grupo', tipo: 'ref', ref: 'grupos_carteira', obrigatorio: true, coluna: 'grupo_carteira', exemplo: 'Varejo Urbano Centro' },
-      { nome: 'gerente_id', rotulo: 'Gerente', tipo: 'ref', ref: 'gerentes', obrigatorio: true, coluna: 'matricula_gerente', exemplo: '10234' },
+      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
       { nome: 'segmento_id', rotulo: 'Segmento', tipo: 'ref', ref: 'segmentos', obrigatorio: true, coluna: 'codigo_segmento', exemplo: 'PF-VAR' },
+      {
+        nome: 'grupo_carteira_id', rotulo: 'Grupo de carteira', tipo: 'ref', ref: 'grupos_carteira', coluna: 'grupo_carteira',
+        exemplo: 'Varejo Urbano Centro', vinculo: 'carteira_grupo',
+      },
       { nome: 'qtd_associados_ativos', rotulo: 'Associados ativos', tipo: 'inteiro', exemplo: '640' },
       { nome: 'potencial_financeiro_estimado', rotulo: 'Potencial financeiro (R$)', tipo: 'moeda', exemplo: '18.500.000,00' },
       STATUS,
+      VIGENCIA,
+    ],
+  },
+  grupos_carteira: {
+    titulo: 'Grupos de Carteira', singular: 'Grupo de Carteira', genero: 'o', rotulo: ['nome'],
+    codigo: 'nome', chave: ['filial_id', 'nome'],
+    vinculos: 'carteiras, vínculos ou distribuições de metas',
+    calculadas: [{ nome: 'qtd_carteiras', rotulo: 'Carteiras', tipo: 'inteiro' }],
+    campos: [
+      { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Varejo Bairros Centro' },
+      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
+      { nome: 'segmento_id', rotulo: 'Segmento', tipo: 'ref', ref: 'segmentos', obrigatorio: true, coluna: 'codigo_segmento', exemplo: 'PF-VAR' },
+      { nome: 'gerente_id', rotulo: 'Gerente de negócios', tipo: 'ref', ref: 'gerentes', coluna: 'matricula_gerente', exemplo: '10234', vinculo: 'grupo_gerente' },
+      STATUS,
+      VIGENCIA,
     ],
   },
   produtos: {
-    titulo: 'Produtos e Serviços', singular: 'Produto', rotulo: ['codigo', 'nome'],
+    titulo: 'Produtos e Serviços', singular: 'Produto', genero: 'o', rotulo: ['codigo', 'nome'],
     codigo: 'codigo', chave: ['codigo'],
     vinculos: 'metas, histórico ou distribuições',
     campos: [
@@ -101,7 +137,8 @@ export function layoutCadastro(nome) {
   const def = ENTIDADES[nome];
   return {
     titulo: `Importar ${def.titulo.toLowerCase()}`,
-    descricao: `Inclui novos registros e atualiza os existentes pela chave (${def.chave.map((k) => colunaDoCampo(def, k)).join(' + ')}). Células vazias mantêm o valor atual.`,
+    descricao: `Inclui novos registros e atualiza os existentes pela chave (${def.chave.map((k) => colunaDoCampo(def, k)).join(' + ')}). Células vazias mantêm o valor atual.`
+      + (def.campos.some((c) => c.vinculo) ? ' Trocas de vínculo entram no histórico com a data de data_vigencia (vazia = hoje).' : ''),
     colunas: def.campos.map((c) => ({
       nome: c.coluna || c.nome,
       campo: c.nome,

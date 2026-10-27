@@ -34,7 +34,7 @@ export async function telaParametros(raiz, ctx) {
         <label class="campo">Variação máxima sobre a meta sugerida (±%)
           <input name="percentual_max_variacao_gn" type="number" min="0" max="100" step="0.5" value="${ciclo.percentual_max_variacao_gn_bp / 100}" required>
         </label>
-        <p class="ajuda">O gestor da filial pode alterar a meta anual de cada carteira em até este percentual, para mais ou para menos. Acima disso a célula fica vermelha e o salvamento é bloqueado. Vale imediatamente para todas as distribuições do ciclo.</p>
+        <p class="ajuda">A agência e o GRD podem alterar a meta anual de cada grupo de carteira em até este percentual, para mais ou para menos. Acima disso a célula fica vermelha e o salvamento é bloqueado. Vale imediatamente para todas as distribuições do ciclo.</p>
       </fieldset>
 
       <fieldset>
@@ -45,10 +45,10 @@ export async function telaParametros(raiz, ctx) {
           </label>
           <div class="pesos-valores">
             <div><span>Histórico</span><strong id="pr-ph">${pct(ciclo.peso_historico_bp)}%</strong></div>
-            <div><span>Tamanho da carteira</span><strong id="pr-pt">${pct(ciclo.peso_tamanho_carteira_bp)}%</strong></div>
+            <div><span>Tamanho do grupo</span><strong id="pr-pt">${pct(ciclo.peso_tamanho_carteira_bp)}%</strong></div>
           </div>
         </div>
-        <p class="ajuda">S<sub>i</sub> = H<sub>i</sub> × peso_histórico + P<sub>i</sub> × peso_tamanho. H = participação da carteira no realizado do produto; P = participação em associados ativos e volume atual (descontada a inadimplência). Os pesos somam sempre 100%.</p>
+        <p class="ajuda">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho. H = participação do grupo de carteira no realizado do produto; P = participação em associados ativos e volume atual (descontada a inadimplência), somando as carteiras do grupo. Os pesos somam sempre 100%.</p>
         <label class="campo">Janela de histórico
           <select name="meses_historico">${[12, 15, 18, 21, 24].map((n) => `<option value="${n}"${n === ciclo.meses_historico ? ' selected' : ''}>${n} meses</option>`).join('')}</select>
         </label>
@@ -57,7 +57,7 @@ export async function telaParametros(raiz, ctx) {
       <fieldset>
         <legend>Curva de sazonalidade</legend>
         <label class="opcao"><input type="radio" name="curva_sazonalidade" value="HISTORICA" ${ciclo.curva_sazonalidade === 'HISTORICA' ? 'checked' : ''}>
-          <span><strong>Histórica</strong> — peso de cada mês igual à média do realizado do produto na filial naquele mês.</span></label>
+          <span><strong>Histórica</strong> — peso de cada mês igual à média do realizado do produto na agência naquele mês.</span></label>
         <label class="opcao"><input type="radio" name="curva_sazonalidade" value="LINEAR" ${ciclo.curva_sazonalidade === 'LINEAR' ? 'checked' : ''}>
           <span><strong>Linear</strong> — 1/12 da meta anual em cada mês.</span></label>
       </fieldset>
@@ -93,7 +93,7 @@ export async function telaParametros(raiz, ctx) {
   });
 
   corpo.querySelector('#pr-regerar').addEventListener('click', async () => {
-    const ok = await confirmar(`Todas as distribuições em rascunho do ciclo ${ciclo.ano} serão recalculadas com os parâmetros salvos. Ajustes manuais serão perdidos; filiais homologadas não são afetadas.`,
+    const ok = await confirmar(`Todas as distribuições em rascunho do ciclo ${ciclo.ano} serão recalculadas com os parâmetros salvos. Ajustes manuais serão perdidos; agências enviadas ao GRD ou validadas não são afetadas.`,
       { titulo: 'Regerar distribuições', ok: 'Regerar', perigo: true });
     if (!ok) return;
     try {

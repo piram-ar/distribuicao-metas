@@ -8,6 +8,8 @@ import { popularSeed } from './seed.js';
 import { parseDecimal } from '../shared/numeros.js';
 import { transacao } from './db.js';
 import * as acesso from './acesso.js';
+import { historicoVinculos, definirAgenciasDoGrd, lerVigencia } from './vinculos.js';
+import { listarExportacoes, exportar } from './exportacao.js';
 
 const LIMITE_CORPO = 50 * 1024 * 1024;
 
@@ -70,7 +72,7 @@ const VERSAO = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta
 function resumoParaAuditoria(corpo) {
   const resumo = {};
   for (const [k, v] of Object.entries(corpo || {})) {
-    if (Array.isArray(v)) resumo[k] = k === 'filiais' ? v : `${v.length} registro(s)`;
+    if (Array.isArray(v)) resumo[k] = ['filiais', 'carteiras'].includes(k) ? v : `${v.length} registro(s)`;
     else if (v === null || typeof v !== 'object') resumo[k] = v;
   }
   return resumo;
@@ -107,7 +109,7 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   // ---- Sessão ----
   rota('GET', '/api/sessao', null, ({ usuario }) => ({
     modo: auth?.modo ?? 'desativado',
-    usuario: { id: usuario.id, login: usuario.login, nome: usuario.nome, perfil: usuario.perfil, filiais: usuario.filiais },
+    usuario: { id: usuario.id, login: usuario.login, nome: usuario.nome, perfil: usuario.perfil, filiais: usuario.filiais, grd_id: usuario.grd_id ?? null },
     permissoes: acesso.PERMISSOES.filter((p) => acesso.pode(usuario, p)),
   }));
   rota('POST', '/api/sessao/sair', null, async ({ req, res }) => ({ redirecionar: auth ? await auth.sair(req, res) : '/' }), { auditar: false });
@@ -122,13 +124,23 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
 
   // ---- Cadastros genéricos ----
   rota('GET', '/api/cad/:entidade', 'cadastros.ver', ({ p }) => cadastros.listar(db, p.entidade));
-  rota('POST', '/api/cad/:entidade', 'cadastros.editar', ({ p, corpo }) => cadastros.criar(db, p.entidade, corpo));
+  rota('POST', '/api/cad/:entidade', 'cadastros.editar', ({ p, corpo, usuario }) => cadastros.criar(db, p.entidade, corpo, { usuario: usuario.login }));
   rota('POST', '/api/cad/:entidade/importar', 'cadastros.editar', ({ p, corpo, usuario }) =>
     cadastros.importarCadastro(db, p.entidade, corpo.linhas, { simular: corpo.simular !== false, arquivo: corpo.arquivo ?? null, usuario: usuario.login }),
   { auditar: (corpo) => corpo.simular === false });
-  rota('PUT', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p, corpo }) => cadastros.atualizar(db, p.entidade, inteiro(p.id, 'id'), corpo));
+  rota('PUT', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p, corpo, usuario }) =>
+    cadastros.atualizar(db, p.entidade, inteiro(p.id, 'id'), corpo, { usuario: usuario.login }));
   rota('PATCH', '/api/cad/:entidade/:id/status', 'cadastros.editar', ({ p, corpo }) => cadastros.alterarStatus(db, p.entidade, inteiro(p.id, 'id'), corpo.status));
   rota('DELETE', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p }) => cadastros.excluir(db, p.entidade, inteiro(p.id, 'id')));
+
+  // ---- Vínculos com vigência ----
+  rota('GET', '/api/vinculos/:entidade/:id', 'cadastros.ver', ({ p }) => historicoVinculos(db, p.entidade, inteiro(p.id, 'id')));
+  rota('POST', '/api/grds/:id/agencias', 'cadastros.editar', ({ p, corpo, usuario }) =>
+    definirAgenciasDoGrd(db, inteiro(p.id, 'id'), corpo.filiais, { inicio: lerVigencia(corpo.vigencia), usuario: usuario.login }));
+
+  // ---- Exportação para análise (Power BI) ----
+  rota('GET', '/api/exportacao', 'exportacao', () => listarExportacoes());
+  rota('GET', '/api/exportacao/:tipo', 'exportacao', ({ p, q }) => exportar(db, p.tipo, { ano: q.ano }));
 
   // ---- Ciclos e parâmetros de governança ----
   rota('GET', '/api/ciclos', null, () => db.prepare('SELECT * FROM ciclos ORDER BY ano DESC').all());
@@ -160,19 +172,22 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     const args = q.filial_id ? [ano, inteiro(q.filial_id, 'filial_id')] : [ano];
     return db.prepare(`SELECT m.*, f.codigo_filial, f.nome AS filial_nome, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
         p.codigo AS produto_codigo, p.nome AS produto_nome, p.unidade_medida, p.natureza_meta, p.familia_produto,
-        d.status AS distribuicao_status,
+        COALESCE(ff.status, 'RASCUNHO') AS fluxo_status, d.id AS distribuicao_id,
         (SELECT SUM(dm.valor_ajustado) FROM distribuicao_itens di JOIN distribuicao_mensal dm ON dm.item_id = di.id
           WHERE di.distribuicao_id = d.id) AS distribuido
       FROM metas_matriz m
       JOIN filiais f ON f.id = m.filial_id JOIN segmentos s ON s.id = m.segmento_id JOIN produtos p ON p.id = m.produto_id
       LEFT JOIN distribuicoes d ON d.ano_ciclo = m.ano_ciclo AND d.filial_id = m.filial_id AND d.segmento_id = m.segmento_id AND d.produto_id = m.produto_id
+      LEFT JOIN fluxo_filial ff ON ff.ano_ciclo = m.ano_ciclo AND ff.filial_id = m.filial_id
       WHERE m.ano_ciclo = ? ${filtroFilial}
       ORDER BY f.codigo_filial, s.nome, p.nome`).all(...args);
   });
   rota('DELETE', '/api/metas/:id', 'metas.editar', ({ p }) => {
     const meta = db.prepare('SELECT * FROM metas_matriz WHERE id = ?').get(inteiro(p.id, 'id'));
     if (!meta) throw new ErroNegocio(404, 'Meta não encontrada.');
-    if (mesa.homologacaoDaFilial(db, meta.ano_ciclo, meta.filial_id)) throw new ErroNegocio(409, 'A filial está homologada neste ciclo.');
+    if (mesa.fluxoDaFilial(db, meta.ano_ciclo, meta.filial_id).status !== 'RASCUNHO') {
+      throw new ErroNegocio(409, 'A distribuição desta agência foi enviada ou validada neste ciclo: a meta não pode ser excluída.');
+    }
     transacao(db, () => {
       db.prepare('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?')
         .run(meta.ano_ciclo, meta.filial_id, meta.segmento_id, meta.produto_id);
@@ -190,7 +205,7 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
 
   // ---- Mesa de distribuição ----
   const par = (o) => [inteiro(o.ano, 'ano'), inteiro(o.filial_id, 'filial_id'), inteiro(o.segmento_id, 'segmento_id'), inteiro(o.produto_id, 'produto_id')];
-  // O planejador agência só enxerga e altera as filiais vinculadas a ele (acesso.exigirFilial).
+  // Planejador agência e GRD só enxergam e alteram as agências do seu escopo (acesso.exigirFilial).
   const parDaFilial = (o, usuario) => {
     const args = par(o);
     acesso.exigirFilial(usuario, args[1]);
@@ -208,18 +223,23 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     return mesa.resumoFilial(db, inteiro(q.ano, 'ano'), filialId);
   });
   rota('GET', '/api/mesa/distribuicao', 'mesa.ver', ({ q, usuario }) => mesa.carregarDistribuicao(db, ...parDaFilial(q, usuario)));
-  rota('POST', '/api/mesa/distribuicao/regerar', 'mesa.editar', ({ corpo, usuario }) => mesa.regerarDistribuicao(db, ...parDaFilial(corpo, usuario)));
+  rota('POST', '/api/mesa/distribuicao/regerar', 'mesa.editar', ({ corpo, usuario }) =>
+    mesa.regerarDistribuicao(db, ...parDaFilial(corpo, usuario), { usuario }));
   rota('PUT', '/api/mesa/distribuicao/:id', 'mesa.editar', ({ p, corpo, usuario }) => {
     const id = inteiro(p.id, 'id');
     acesso.exigirFilial(usuario, filialDaDistribuicao(id));
-    return mesa.salvarDistribuicao(db, id, corpo.itens);
+    return mesa.salvarDistribuicao(db, id, corpo.itens, { usuario });
   });
-  rota('POST', '/api/mesa/homologar', 'mesa.homologar', ({ corpo, usuario }) => {
+  // Fluxo: agência envia → GRD valida ou devolve → planejamento reabre se preciso.
+  const etapa = (acao) => ({ corpo, usuario }) => {
     const filialId = inteiro(corpo.filial_id, 'filial_id');
     acesso.exigirFilial(usuario, filialId);
-    return mesa.homologarFilial(db, inteiro(corpo.ano, 'ano'), filialId, usuario.login);
-  });
-  rota('POST', '/api/mesa/reabrir', 'mesa.reabrir', ({ corpo }) => mesa.reabrirFilial(db, inteiro(corpo.ano, 'ano'), inteiro(corpo.filial_id, 'filial_id')));
+    return acao(db, inteiro(corpo.ano, 'ano'), filialId, usuario.login, corpo.motivo);
+  };
+  rota('POST', '/api/mesa/enviar', 'mesa.enviar', etapa(mesa.enviarFilial));
+  rota('POST', '/api/mesa/validar', 'mesa.validar', etapa(mesa.validarFilial));
+  rota('POST', '/api/mesa/devolver', 'mesa.devolver', etapa(mesa.devolverFilial));
+  rota('POST', '/api/mesa/reabrir', 'mesa.reabrir', etapa(mesa.reabrirFilial));
 
   // ---- Administração ----
   rota('POST', '/api/admin/recarregar-exemplo', 'admin.exemplo', () => {

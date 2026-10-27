@@ -41,7 +41,7 @@ function lerFormulario(req) {
 function pagina(res, status, titulo, corpo) {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(titulo)} · Distribuição de Metas</title><link rel="stylesheet" href="/styles.css"></head>
+<title>${esc(titulo)} · Distribuição de Metas</title><script src="/js/tema.js"></script><link rel="stylesheet" href="/styles.css"></head>
 <body class="pagina-acesso"><main class="cartao acesso"><div class="marca"><span class="marca-icone" aria-hidden="true">▤</span>
 <div><strong>Metas</strong><small>Desdobramento e distribuição</small></div></div>${corpo}</main></body></html>`);
 }

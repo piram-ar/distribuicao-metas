@@ -154,10 +154,10 @@ Copie o ZIP e o `.sha256` para o servidor (ex.: `C:\Instaladores`) e, no PowerSh
 
 ```powershell
 cd C:\Instaladores
-(Get-FileHash .\distribuicao-metas-1.1.0.zip -Algorithm SHA256).Hash
-Get-Content .\distribuicao-metas-1.1.0.zip.sha256     # os dois valores devem ser iguais
-Unblock-File .\distribuicao-metas-1.1.0.zip           # antes de extrair
-Expand-Archive .\distribuicao-metas-1.1.0.zip -DestinationPath C:\Instaladores
+(Get-FileHash .\distribuicao-metas-1.2.0.zip -Algorithm SHA256).Hash
+Get-Content .\distribuicao-metas-1.2.0.zip.sha256     # os dois valores devem ser iguais
+Unblock-File .\distribuicao-metas-1.2.0.zip           # antes de extrair
+Expand-Archive .\distribuicao-metas-1.2.0.zip -DestinationPath C:\Instaladores
 ```
 
 ### 6.2 Executar o instalador
@@ -165,7 +165,7 @@ Expand-Archive .\distribuicao-metas-1.1.0.zip -DestinationPath C:\Instaladores
 No PowerShell **como administrador**:
 
 ```powershell
-cd C:\Instaladores\distribuicao-metas-1.1.0\scripts
+cd C:\Instaladores\distribuicao-metas-1.2.0\scripts
 powershell -ExecutionPolicy Bypass -File .\instalar.ps1 `
   -TenantId '00000000-0000-0000-0000-000000000000' `
   -ClientId '11111111-1111-1111-1111-111111111111' `
@@ -226,23 +226,32 @@ O instalador:
 3. Entre com a conta informada em `-Administrador`. No primeiro acesso a conta do Entra ID é **vinculada** ao
    cadastro pelo identificador imutável (`oid`). Se o login mudar depois, por exemplo por troca de sobrenome,
    o vínculo se mantém.
-4. Em **Usuários e acessos → Novo usuário**, cadastre as pessoas: login Entra ID, nome, perfil e, para o
-   planejador agência, as filiais.
+4. Em **Usuários e acessos → Novo usuário**, cadastre as pessoas: login Entra ID, nome e perfil. Para o
+   planejador agência, marque as agências; para o GRD, escolha o cadastro de GRD correspondente.
 
 ### Perfis
 
-| Funcionalidade | Administrador | Planejador master | Planejador agência |
-|---|:-:|:-:|:-:|
-| Painel do ciclo | todas as filiais | todas as filiais | filiais vinculadas |
-| Mesa de distribuição: consultar | todas | todas | filiais vinculadas |
-| Mesa: editar, redistribuir, salvar | ✓ | — | ✓ |
-| Homologar a distribuição da filial | ✓ | — | ✓ |
-| Reabrir filial homologada | ✓ | ✓ | — |
-| Metas da Matriz (consultar, importar, excluir) | ✓ | ✓ | — |
-| Parâmetros do ciclo e regeração de sugestões | ✓ | ✓ | — |
-| Importação de dados (metas, histórico, posição) | ✓ | ✓ | — |
-| Cadastros (filiais, segmentos, gerentes, carteiras, produtos) | ✓ | ✓ | — |
-| Usuários, perfis e auditoria | ✓ | — | — |
+| Funcionalidade | Administrador | Planejador master | GRD | Planejador agência |
+|---|:-:|:-:|:-:|:-:|
+| Painel do ciclo e Mesa: consultar | todas | todas | agências sob gestão | agências vinculadas |
+| Mesa: editar e salvar no rascunho | ✓ | — | ✓ | ✓ |
+| Enviar a distribuição para validação do GRD | ✓ | — | — | ✓ |
+| Ajustar a distribuição já enviada | ✓ | — | ✓ | — |
+| Validar (o enviado ou direto a sugestão do modelo) e devolver | ✓ | — | ✓ | — |
+| Reabrir agência validada | ✓ | ✓ | — | — |
+| Metas da Matriz, parâmetros do ciclo e importação de dados | ✓ | ✓ | — | — |
+| Cadastros (agências, GRDs, gerentes, carteiras, grupos, produtos) | ✓ | ✓ | — | — |
+| Exportar para Power BI | ✓ | ✓ | — | — |
+| Usuários, perfis e auditoria | ✓ | — | — | — |
+
+**Fluxo da distribuição por agência:** *Rascunho* (a agência distribui; o GRD também pode ajustar) →
+*Enviada* (só o GRD ajusta, valida ou devolve com um motivo) → *Validada* (bloqueada; o planejamento pode
+reabrir). O GRD pode validar direto um rascunho, inclusive a sugestão do modelo sem ajustes. Cada passo fica
+no histórico do fluxo da agência e na auditoria.
+
+O GRD enxerga as agências que estão **hoje** sob a gestão do cadastro de GRD dele. Na promoção ou no
+desligamento, transfira as agências em **Cadastros → Gerentes Regionais → Agências**: o acesso muda na hora e
+a troca entra no histórico com a data de vigência.
 
 - O servidor confere a permissão **em cada operação**. Esconder o menu é só conveniência da interface.
 - Quem **não está cadastrado**, ou está **inativo**, vê "Acesso não autorizado" mesmo com login válido na Microsoft.
@@ -254,8 +263,8 @@ O instalador:
 ### Auditoria
 
 A aba **Usuários e acessos → Auditoria** registra login, logout, tentativas negadas (com o motivo), acessos
-negados por perfil e toda alteração: cadastros, cargas, parâmetros, salvamento da mesa, homologação,
-reabertura e usuários. Cada registro traz usuário, data e IP. A homologação também mostra quem homologou.
+negados por perfil e toda alteração: cadastros, vínculos, cargas, parâmetros, salvamento da mesa, envio,
+validação, devolução, reabertura e usuários. Cada registro traz usuário, data e IP.
 
 ---
 
@@ -268,17 +277,20 @@ nesta ordem, porque cada cadastro referencia os anteriores. Em cada tela de **Ca
 | Ordem | Onde | O quê |
 |---|---|---|
 | 1 | Cadastros → Segmentos | Segmentos de associados |
-| 2 | Cadastros → Filiais | Filiais/agências |
-| 3 | Cadastros → Produtos e Serviços | Produtos, natureza (fluxo/estoque) e unidade |
-| 4 | Cadastros → Gerentes de Negócio | Gerentes (referenciam filial e segmento) |
-| 5 | Cadastros → Grupos de Carteira | Grupos (referenciam filial e segmento) |
-| 6 | Cadastros → Carteiras de Associados | Carteiras (referenciam grupo, gerente e segmento) |
-| 7 | Importação de dados → Histórico de Movimentação | 12 a 24 meses de realizado |
-| 8 | Importação de dados → Posição Atual da Carteira | Baseline de associados e volume |
-| 9 | Importação de dados → Metas Anuais da Matriz | Cria o ciclo automaticamente |
-| 10 | Parâmetros do ciclo | Alçada, pesos e curva de sazonalidade |
-| 11 | Usuários e acessos | Planejadores de agência, vinculados às filiais já cadastradas |
+| 2 | Cadastros → Gerentes Regionais (GRD) | GRDs |
+| 3 | Cadastros → Agências | Agências, porte (I a VI) e GRD |
+| 4 | Cadastros → Produtos e Serviços | Produtos, natureza (fluxo/estoque) e unidade |
+| 5 | Cadastros → Gerentes de Negócio | Gerentes (referenciam agência e segmento) |
+| 6 | Cadastros → Carteiras de Associados | Carteiras ativas da agência (agência e segmento; o grupo pode ficar vazio) |
+| 7 | Cadastros → Grupos de Carteira | Grupos com o gerente de negócios; no formulário, marque as carteiras de cada grupo |
+| 8 | Importação de dados → Histórico de Movimentação | 12 a 24 meses de realizado por carteira |
+| 9 | Importação de dados → Posição Atual da Carteira | Baseline de associados e volume |
+| 10 | Importação de dados → Metas Anuais da Matriz | Cria o ciclo automaticamente |
+| 11 | Parâmetros do ciclo | Alçada, pesos e curva de sazonalidade |
+| 12 | Usuários e acessos | Planejadores de agência (com as agências) e GRDs (com o cadastro de GRD) |
 
+Na carga inicial, informe a coluna `data_vigencia` com o início real dos vínculos (ex.: o primeiro mês do
+histórico). Assim o realizado antigo já fica atribuído aos grupos e gerentes certos nas bases do Power BI.
 Depois disso os planejadores de agência já podem usar a **Mesa de distribuição**.
 
 ---
@@ -338,6 +350,19 @@ Copy-Item C:\Apps\DistribuicaoMetas\backups\metas-20270115-020000.db C:\Apps\Dis
 > **Vindo da versão 1.0 (sem login):** na primeira atualização informe os parâmetros do Entra ID (seção 6.2).
 > Para continuar sem login de forma consciente, use `-SemAutenticacao`.
 
+> **Vindo da versão 1.0 ou 1.1 para a 1.2:** a meta passa a ser distribuída por **grupo de carteira** e o
+> banco é convertido sozinho na primeira subida. Faça o backup antes. A conversão:
+> - mantém cadastros, histórico, posições, metas, usuários e auditoria;
+> - leva o gerente para o grupo (o gerente mais frequente entre as carteiras do grupo) e registra os vínculos
+>   atuais com início em 01/01/2000 (data desconhecida);
+> - **descarta as distribuições em andamento e as homologações**: o motor regera as sugestões por grupo e as
+>   agências refazem o fluxo (envio e validação do GRD);
+> - deixa o **porte** das agências em branco (novo padrão Porte I a VI) e as agências **sem GRD**.
+>
+> Depois da atualização: cadastre os GRDs e vincule as agências, preencha o porte, confira o gerente de cada
+> grupo (a auditoria, ação `MIGRACAO`, informa quantas carteiras tinham gerente diferente do grupo) e
+> cadastre os usuários GRD.
+
 ### 9.5 Renovar o segredo do cliente e o certificado
 
 O segredo do cliente **expira** na data escolhida no Entra ID. Depois disso ninguém consegue entrar, e o log
@@ -373,7 +398,8 @@ Remova também o registro do aplicativo no Entra ID, se ele não for mais usado.
 - Toda alteração exige um cabeçalho próprio da aplicação, o que protege contra CSRF.
 - Cabeçalhos `Content-Security-Policy`, `X-Frame-Options: DENY`, `Strict-Transport-Security` (com HTTPS) e
   `nosniff`.
-- Permissões verificadas no servidor em cada rota, e escopo por filial para o planejador agência.
+- Permissões verificadas no servidor em cada rota, com escopo por agência para o planejador agência e o GRD,
+  e restrições por etapa do fluxo (enviada/validada).
 
 ### 10.2 Cuidados na operação
 
@@ -472,4 +498,7 @@ As variáveis de ambiente `PORT`, `HOST`, `DB_PATH` e `ENTRA_CLIENT_SECRET` têm
 | Aviso de certificado no navegador | Certificado de AC não confiada ou nome diferente | Use certificado emitido para o nome da `UrlPublica` por AC confiada pelas estações |
 | Abre no servidor, mas não nas estações | Firewall do Windows ou de rede | Rode o instalador com `-AbrirFirewall`; confira o `-RedePermitida` |
 | Log: `SQLITE_CANTOPEN` | Sem permissão de escrita em `data\` | Rode o `instalar.ps1` de novo (reaplica as permissões) |
-| Planejador agência vê "Nenhuma filial vinculada" | Usuário sem filiais | Administrador vincula as filiais em *Usuários e acessos* |
+| Planejador agência vê "Nenhuma agência vinculada" | Usuário sem agências | Administrador vincula as agências em *Usuários e acessos* |
+| GRD vê "Nenhuma agência sob a sua gestão" | Cadastro de GRD sem agências ou usuário sem cadastro de GRD | Vincule as agências em *Cadastros → Gerentes Regionais → Agências* e o cadastro de GRD no usuário |
+| Botão "Enviar para validação" desabilitado | Pendências (saldo, alçada, estrutura mudou) ou agência sem GRD | Veja a lista de pendências na Mesa; indique o GRD no cadastro da agência |
+| "Carteiras ativas sem grupo não recebem meta" | Carteira cadastrada mas não incluída em nenhum grupo | Inclua-a em *Cadastros → Grupos de Carteira* e regere a sugestão |

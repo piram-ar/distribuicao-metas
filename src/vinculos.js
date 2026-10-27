@@ -1,0 +1,161 @@
+import { ErroNegocio } from './erros.js';
+import { transacao } from './db.js';
+
+// Vínculos com vigência: carteira → grupo, grupo → gerente de negócios, agência → GRD.
+// O vínculo vigente fica na própria tabela (coluna `coluna`) e o histórico em `tabela`, com
+// início inclusivo e fim exclusivo. É o que permite analisar, no tempo, o desempenho do grupo
+// independente do gerente e os grupos/carteiras por onde cada gerente passou.
+export const TIPOS_VINCULO = {
+  carteira_grupo: {
+    tabela: 'vinculos_carteira_grupo', dono: 'carteira_id', alvo: 'grupo_carteira_id',
+    tabelaDono: 'carteiras', coluna: 'grupo_carteira_id', tabelaAlvo: 'grupos_carteira',
+    rotulo: 'Carteira → grupo de carteira',
+  },
+  grupo_gerente: {
+    tabela: 'vinculos_grupo_gerente', dono: 'grupo_carteira_id', alvo: 'gerente_id',
+    tabelaDono: 'grupos_carteira', coluna: 'gerente_id', tabelaAlvo: 'gerentes',
+    rotulo: 'Grupo de carteira → gerente de negócios',
+  },
+  filial_grd: {
+    tabela: 'vinculos_filial_grd', dono: 'filial_id', alvo: 'grd_id',
+    tabelaDono: 'filiais', coluna: 'grd_id', tabelaAlvo: 'grds',
+    rotulo: 'Agência → GRD',
+  },
+};
+
+const dois = (n) => String(n).padStart(2, '0');
+export function hoje() {
+  const d = new Date();
+  return `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}`;
+}
+const formatar = (iso) => iso.split('-').reverse().join('/');
+
+// Data de vigência informada (AAAA-MM-DD ou DD/MM/AAAA); vazia = hoje. Não aceita data futura.
+export function lerVigencia(valor) {
+  if (valor === undefined || valor === null || String(valor).trim() === '') return hoje();
+  const s = String(valor).trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    const br = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (br) m = [s, br[3], dois(br[2]), dois(br[1])];
+  }
+  const d = m && new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (!d || d.getUTCDate() !== Number(m[3]) || d.getUTCMonth() !== Number(m[2]) - 1) {
+    throw new ErroNegocio(422, 'Data de vigência inválida (use DD/MM/AAAA).');
+  }
+  const iso = `${m[1]}-${m[2]}-${m[3]}`;
+  if (iso > hoje()) throw new ErroNegocio(422, 'A data de vigência não pode ser futura.');
+  return iso;
+}
+
+// Troca o vínculo de `donoId` para `novoId` (null = sem vínculo) a partir de `inicio`.
+// Encerra o vínculo vigente na véspera lógica (fim = início do novo); uma troca no mesmo dia
+// do início do vínculo atual o substitui (correção). Devolve true se houve mudança.
+export function registrarVinculo(db, tipo, donoId, novoId, { inicio = hoje(), usuario = null } = {}) {
+  const t = TIPOS_VINCULO[tipo];
+  novoId = novoId ?? null;
+  return transacao(db, () => {
+    const atual = db.prepare(`SELECT * FROM ${t.tabela} WHERE ${t.dono} = ? AND fim IS NULL`).get(donoId);
+    db.prepare(`UPDATE ${t.tabelaDono} SET ${t.coluna} = ? WHERE id = ?`).run(novoId, donoId);
+    if ((atual?.[t.alvo] ?? null) === novoId) return false;
+    if (atual) {
+      if (inicio < atual.inicio) {
+        throw new ErroNegocio(422, `A vigência (${formatar(inicio)}) é anterior ao início do vínculo atual (${formatar(atual.inicio)}).`);
+      }
+      if (inicio === atual.inicio) db.prepare(`DELETE FROM ${t.tabela} WHERE id = ?`).run(atual.id);
+      else db.prepare(`UPDATE ${t.tabela} SET fim = ? WHERE id = ?`).run(inicio, atual.id);
+    } else {
+      const { ultimo } = db.prepare(`SELECT MAX(fim) AS ultimo FROM ${t.tabela} WHERE ${t.dono} = ?`).get(donoId);
+      if (ultimo && inicio < ultimo) {
+        throw new ErroNegocio(422, `A vigência (${formatar(inicio)}) é anterior ao fim do último vínculo (${formatar(ultimo)}).`);
+      }
+    }
+    if (novoId !== null) {
+      db.prepare(`INSERT INTO ${t.tabela} (${t.dono}, ${t.alvo}, inicio, registrado_em, registrado_por) VALUES (?, ?, ?, ?, ?)`)
+        .run(donoId, novoId, inicio, new Date().toISOString(), usuario);
+    }
+    return true;
+  });
+}
+
+const NOMES = {
+  carteiras: "codigo_carteira || ' · ' || nome",
+  grupos_carteira: 'nome',
+  gerentes: "matricula || ' · ' || nome",
+  grds: "matricula || ' · ' || nome",
+  filiais: "codigo_filial || ' · ' || nome",
+};
+
+// Histórico de um registro, olhando para os dois lados: como dono (ex.: grupos de uma carteira)
+// e como alvo (ex.: carteiras que passaram pelo grupo).
+export function historicoVinculos(db, entidade, id) {
+  const linhas = [];
+  for (const [tipo, t] of Object.entries(TIPOS_VINCULO)) {
+    for (const [lado, chave, outra, outraTabela] of [['dono', t.dono, t.alvo, t.tabelaAlvo], ['alvo', t.alvo, t.dono, t.tabelaDono]]) {
+      if ((lado === 'dono' ? t.tabelaDono : t.tabelaAlvo) !== entidade) continue;
+      linhas.push(...db.prepare(`SELECT v.id, v.inicio, v.fim, v.registrado_em, v.registrado_por, x.${NOMES[outraTabela]} AS relacionado
+        FROM ${t.tabela} v JOIN ${outraTabela} x ON x.id = v.${outra}
+        WHERE v.${chave} = ? ORDER BY v.inicio DESC, v.id DESC`).all(id).map((l) => ({ ...l, tipo, rotulo: t.rotulo, lado })));
+    }
+  }
+  return linhas;
+}
+
+// Carteiras contempladas pelo grupo: a lista enviada passa a ser a composição do grupo.
+// Carteiras de outro grupo são transferidas; as que saem da lista ficam sem grupo.
+export function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio = hoje(), usuario = null } = {}) {
+  if (!Array.isArray(carteiraIds)) throw new ErroNegocio(422, 'Lista de carteiras inválida.');
+  const grupo = db.prepare('SELECT * FROM grupos_carteira WHERE id = ?').get(grupoId);
+  if (!grupo) throw new ErroNegocio(404, 'Grupo de carteira não encontrado.');
+  const ids = new Set(carteiraIds.map(Number));
+  const atuais = db.prepare('SELECT id FROM carteiras WHERE grupo_carteira_id = ?').all(grupoId).map((c) => c.id);
+  if (ids.size && grupo.status !== 'ATIVO') throw new ErroNegocio(422, 'O grupo está inativo: reative-o antes de vincular carteiras.');
+  return transacao(db, () => {
+    let incluidas = 0;
+    let removidas = 0;
+    for (const id of ids) {
+      const c = db.prepare('SELECT * FROM carteiras WHERE id = ?').get(id);
+      if (!c) throw new ErroNegocio(422, `Carteira ${id} não encontrada.`);
+      if (c.grupo_carteira_id === grupoId) continue;
+      if (c.filial_id !== grupo.filial_id) throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} é de outra agência.`);
+      if (grupo.segmento_id && c.segmento_id !== grupo.segmento_id) throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} é de outro segmento.`);
+      if (c.status !== 'ATIVO') throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} está inativa.`);
+      registrarVinculo(db, 'carteira_grupo', id, grupoId, { inicio, usuario });
+      incluidas++;
+    }
+    for (const id of atuais) {
+      if (ids.has(id)) continue;
+      registrarVinculo(db, 'carteira_grupo', id, null, { inicio, usuario });
+      removidas++;
+    }
+    return { incluidas, removidas };
+  });
+}
+
+// Agências sob a gestão do GRD: a lista enviada passa a ser a carteira de agências dele.
+// Usado na promoção ou no desligamento: as agências marcadas saem do GRD anterior.
+export function definirAgenciasDoGrd(db, grdId, filialIds, { inicio = hoje(), usuario = null } = {}) {
+  if (!Array.isArray(filialIds)) throw new ErroNegocio(422, 'Lista de agências inválida.');
+  const grd = db.prepare('SELECT * FROM grds WHERE id = ?').get(grdId);
+  if (!grd) throw new ErroNegocio(404, 'GRD não encontrado.');
+  const ids = new Set(filialIds.map(Number));
+  if (ids.size && grd.status !== 'ATIVO') throw new ErroNegocio(422, 'O GRD está inativo: reative-o antes de vincular agências.');
+  const atuais = db.prepare('SELECT id FROM filiais WHERE grd_id = ?').all(grdId).map((f) => f.id);
+  return transacao(db, () => {
+    let incluidas = 0;
+    let removidas = 0;
+    for (const id of ids) {
+      const f = db.prepare('SELECT * FROM filiais WHERE id = ?').get(id);
+      if (!f) throw new ErroNegocio(422, `Agência ${id} não encontrada.`);
+      if (f.grd_id === grdId) continue;
+      registrarVinculo(db, 'filial_grd', id, grdId, { inicio, usuario });
+      incluidas++;
+    }
+    for (const id of atuais) {
+      if (ids.has(id)) continue;
+      registrarVinculo(db, 'filial_grd', id, null, { inicio, usuario });
+      removidas++;
+    }
+    return { incluidas, removidas };
+  });
+}

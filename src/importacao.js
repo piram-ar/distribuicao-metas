@@ -5,7 +5,7 @@ import { parseCentavos, parseDecimal } from '../shared/numeros.js';
 export const LAYOUTS = {
   metas: {
     titulo: 'Metas Anuais da Matriz',
-    descricao: 'Meta anual Top-Down por Filial, Segmento e Produto. Substitui a meta existente da mesma chave.',
+    descricao: 'Meta anual Top-Down por Agência, Segmento e Produto. Substitui a meta existente da mesma chave.',
     colunas: [
       { nome: 'ano_ciclo', obrigatoria: true, exemplo: '2027' },
       { nome: 'codigo_filial', obrigatoria: true, exemplo: '0101' },
@@ -16,7 +16,7 @@ export const LAYOUTS = {
   },
   historico: {
     titulo: 'Histórico de Movimentação',
-    descricao: 'Realizado mensal por carteira e produto (12 a 24 meses). Para produtos de estoque, informe a variação líquida do mês.',
+    descricao: 'Realizado mensal por carteira e produto (12 a 24 meses), somado no grupo de carteira pelo vínculo vigente. Para produtos de estoque, informe a variação líquida do mês.',
     colunas: [
       { nome: 'ano_mes', obrigatoria: true, exemplo: '2026-09' },
       { nome: 'codigo_filial', obrigatoria: true, exemplo: '0101' },
@@ -76,13 +76,12 @@ function carregarReferencias(db) {
     filiais: porCodigo(db.prepare('SELECT * FROM filiais').all(), 'codigo_filial'),
     segmentos: porCodigo(db.prepare('SELECT * FROM segmentos').all(), 'codigo'),
     produtos: porCodigo(db.prepare('SELECT * FROM produtos').all(), 'codigo'),
-    carteiras: porCodigo(db.prepare(`SELECT c.*, g.filial_id, f.codigo_filial, s.codigo AS segmento_codigo FROM carteiras c
-      JOIN grupos_carteira g ON g.id = c.grupo_carteira_id JOIN filiais f ON f.id = g.filial_id
-      JOIN segmentos s ON s.id = c.segmento_id`).all(), 'codigo_carteira'),
+    carteiras: porCodigo(db.prepare(`SELECT c.*, f.codigo_filial, s.codigo AS segmento_codigo FROM carteiras c
+      JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id`).all(), 'codigo_carteira'),
     ciclos: new Set(db.prepare('SELECT ano FROM ciclos').all().map((c) => c.ano)),
-    homologadas: new Set(db.prepare('SELECT ano_ciclo, filial_id FROM homologacoes').all().map((h) => `${h.ano_ciclo}|${h.filial_id}`)),
-    paresComCarteira: new Set(db.prepare(`SELECT DISTINCT g.filial_id, c.segmento_id FROM carteiras c
-      JOIN grupos_carteira g ON g.id = c.grupo_carteira_id WHERE c.status = 'ATIVO'`).all().map((p) => `${p.filial_id}|${p.segmento_id}`)),
+    bloqueadas: new Map(db.prepare("SELECT ano_ciclo, filial_id, status FROM fluxo_filial WHERE status <> 'RASCUNHO'").all().map((h) => [`${h.ano_ciclo}|${h.filial_id}`, h.status])),
+    paresComGrupo: new Set(db.prepare(`SELECT DISTINCT g.filial_id, g.segmento_id FROM grupos_carteira g
+      JOIN carteiras c ON c.grupo_carteira_id = g.id WHERE g.status = 'ATIVO' AND c.status = 'ATIVO'`).all().map((p) => `${p.filial_id}|${p.segmento_id}`)),
   };
 }
 
@@ -97,7 +96,7 @@ const VALIDADORES = {
   metas(b, ref, erro, aviso) {
     const ano = Number(String(b.ano_ciclo).trim());
     if (!Number.isInteger(ano) || ano < 2000 || ano > 2100) erro('ano_ciclo', 'Ano inválido (esperado AAAA).');
-    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Filial', erro, aviso);
+    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Agência', erro, aviso);
     const segmento = referencia(ref.segmentos, b.codigo_segmento, 'codigo_segmento', 'Segmento', erro, aviso);
     const produto = referencia(ref.produtos, b.codigo_produto, 'codigo_produto', 'Produto', erro, aviso);
     const valor = parseCentavos(b.valor_meta_anual);
@@ -106,8 +105,9 @@ const VALIDADORES = {
       if (produto.unidade_medida === 'QUANTIDADE' && valor % 100 !== 0) erro('valor_meta_anual', 'Produto medido em quantidade: informe um número inteiro.');
       if (produto.natureza_meta === 'FLUXO_PRODUCAO' && valor < 0) erro('valor_meta_anual', 'Meta de fluxo/produção não pode ser negativa.');
     }
-    if (filial && ref.homologadas.has(`${ano}|${filial.id}`)) erro('codigo_filial', `Distribuição da filial já homologada em ${ano}. Reabra a filial antes de reimportar.`);
-    if (filial && segmento && !ref.paresComCarteira.has(`${filial.id}|${segmento.id}`)) aviso('Não há carteiras ativas deste segmento na filial: a meta não poderá ser distribuída.');
+    const etapa = filial && ref.bloqueadas.get(`${ano}|${filial.id}`);
+    if (etapa) erro('codigo_filial', `Distribuição da agência ${etapa === 'VALIDADA' ? 'já validada' : 'enviada para validação'} em ${ano}. ${etapa === 'VALIDADA' ? 'Reabra a agência' : 'Peça ao GRD para devolver'} antes de reimportar.`);
+    if (filial && segmento && !ref.paresComGrupo.has(`${filial.id}|${segmento.id}`)) aviso('Não há grupos de carteira ativos (com carteiras) deste segmento na agência: a meta não poderá ser distribuída.');
     if (Number.isInteger(ano) && !ref.ciclos.has(ano)) aviso(`Ciclo ${ano} não existe e será criado com os parâmetros padrão.`);
     return {
       chave: `${ano}|${filial?.id}|${segmento?.id}|${produto?.id}`,
@@ -118,10 +118,10 @@ const VALIDADORES = {
   historico(b, ref, erro, aviso) {
     const anoMes = parseAnoMes(b.ano_mes);
     if (!anoMes) erro('ano_mes', 'Formato inválido (esperado AAAA-MM).');
-    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Filial', erro, aviso);
+    const filial = referencia(ref.filiais, b.codigo_filial, 'codigo_filial', 'Agência', erro, aviso);
     const carteira = referencia(ref.carteiras, b.codigo_carteira, 'codigo_carteira', 'Carteira', erro, aviso);
     const produto = referencia(ref.produtos, b.codigo_produto, 'codigo_produto', 'Produto', erro, aviso);
-    if (filial && carteira && carteira.filial_id !== filial.id) erro('codigo_carteira', `A carteira pertence à filial ${carteira.codigo_filial}.`);
+    if (filial && carteira && carteira.filial_id !== filial.id) erro('codigo_carteira', `A carteira pertence à agência ${carteira.codigo_filial}.`);
     const valor = parseCentavos(b.valor_realizado);
     if (valor === null) erro('valor_realizado', 'Valor numérico inválido.');
     const quantidade = vazio(b.quantidade_realizada) ? 0 : parseCentavos(b.quantidade_realizada);

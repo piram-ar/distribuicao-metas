@@ -13,10 +13,10 @@ export async function telaMetas(raiz, ctx) {
     <header class="tela-cab">
       <div>
         <h1>Metas da Matriz</h1>
-        <p class="sub">Metas anuais Top-Down do ciclo ${ctx.ano} por Filial, Segmento e Produto.</p>
+        <p class="sub">Metas anuais Top-Down do ciclo ${ctx.ano} por Agência, Segmento e Produto.</p>
       </div>
       <div class="acoes">
-        <label class="campo-inline">Filial<select id="mt-filial">${opcoesHtml(filiais, filialId, { vazio: 'Todas', rotulo: (f) => `${f.codigo_filial} · ${f.nome}` })}</select></label>
+        <label class="campo-inline">Agência<select id="mt-filial">${opcoesHtml(filiais, filialId, { vazio: 'Todas', rotulo: (f) => `${f.codigo_filial} · ${f.nome}` })}</select></label>
         <a class="btn btn-primario" href="#/importacao?tipo=metas">Importar metas</a>
       </div>
     </header>
@@ -36,14 +36,15 @@ export async function telaMetas(raiz, ctx) {
       return;
     }
     const situacao = (m) => {
+      if (m.fluxo_status === 'VALIDADA') return '<span class="selo selo-ok">Validada</span>';
       if (m.distribuido === null) return '<span class="selo">Não aberta</span>';
-      if (m.distribuicao_status === 'HOMOLOGADA') return '<span class="selo selo-ok">Homologada</span>';
+      if (m.fluxo_status === 'ENVIADA') return '<span class="selo selo-enviada">Enviada ao GRD</span>';
       const delta = m.valor_meta_anual - m.distribuido;
       if (delta === 0) return '<span class="selo selo-pronta">Fechada</span>';
       return `<span class="selo selo-andamento">${delta > 0 ? 'Saldo' : 'Excedente'} ${esc(formatarComUnidade(Math.abs(delta), m.unidade_medida))}</span>`;
     };
     lista.innerHTML = `<div class="tabela-wrap"><table class="tabela">
-      <thead><tr><th>Filial</th><th>Segmento</th><th>Produto</th><th>Natureza</th><th class="num">Meta anual</th><th class="num">Distribuído</th><th>Situação</th><th></th></tr></thead>
+      <thead><tr><th>Agência</th><th>Segmento</th><th>Produto</th><th>Natureza</th><th class="num">Meta anual</th><th class="num">Distribuído</th><th>Situação</th><th></th></tr></thead>
       <tbody>${metas.map((m) => `<tr>
         <td>${esc(m.codigo_filial)} · ${esc(m.filial_nome)}</td>
         <td>${esc(m.segmento_nome)}</td>
@@ -54,7 +55,7 @@ export async function telaMetas(raiz, ctx) {
         <td>${situacao(m)}</td>
         <td class="acoes-linha">
           <a class="btn btn-mini" href="#/mesa?filial=${m.filial_id}&segmento=${m.segmento_id}&produto=${m.produto_id}">Abrir</a>
-          <button class="btn btn-mini btn-perigo-texto" data-excluir="${m.id}" ${m.distribuicao_status === 'HOMOLOGADA' ? 'disabled' : ''}>Excluir</button>
+          <button class="btn btn-mini btn-perigo-texto" data-excluir="${m.id}" ${m.fluxo_status !== 'RASCUNHO' ? 'disabled' : ''}>Excluir</button>
         </td></tr>`).join('')}</tbody>
     </table></div>`;
     lista.querySelectorAll('[data-excluir]').forEach((b) => b.addEventListener('click', async () => {
