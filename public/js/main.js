@@ -76,7 +76,8 @@ function montarUsuario() {
   const el = document.getElementById('usuario');
   el.innerHTML = `<strong title="${esc(usuario.login)}">${esc(usuario.nome)}</strong>
     <small>${esc(perfil)}${modo === 'simulado' ? ' · login simulado' : ''}</small>
-    ${modo === 'desativado' ? '<small class="txt-erro">Autenticação desativada</small>' : '<button class="btn btn-mini" id="sair" type="button">Sair</button>'}`;
+    ${modo === 'desativado' ? '<small class="txt-erro">Autenticação desativada</small>'
+    : `<span class="acoes-usuario">${modo === 'local' ? '<a class="btn btn-mini" href="/auth/trocar-senha">Alterar senha</a>' : ''}<button class="btn btn-mini" id="sair" type="button">Sair</button></span>`}`;
   el.querySelector('#sair')?.addEventListener('click', async () => {
     if (ctx.guarda && !ctx.guarda()) return;
     ctx.guarda = null;
@@ -125,6 +126,7 @@ document.getElementById('ciclo').addEventListener('change', (e) => {
   montarTema();
   try {
     [ctx.sessao, ctx.meta] = await Promise.all([get('/api/sessao'), get('/api/meta')]);
+    if (ctx.sessao.trocar_senha) { location.href = '/auth/trocar-senha'; return; }
     montarUsuario();
     await ctx.recarregarCiclos();
   } catch (e) {

@@ -8,8 +8,8 @@ import { formatarComUnidade } from '../shared/numeros.js';
 
 const agora = () => new Date().toISOString();
 
-export function obterCiclo(db, ano) {
-  const ciclo = db.prepare('SELECT * FROM ciclos WHERE ano = ?').get(ano);
+export async function obterCiclo(db, ano) {
+  const ciclo = await db.get('SELECT * FROM ciclos WHERE ano = ?', ano);
   if (!ciclo) throw new ErroNegocio(404, `Ciclo ${ano} não cadastrado.`);
   return ciclo;
 }
@@ -18,18 +18,18 @@ export function obterCiclo(db, ano) {
 // RASCUNHO: a agência (e o GRD) distribuem → ENVIADA: só o GRD ajusta, valida ou devolve →
 // VALIDADA: bloqueada; o planejamento (master/administrador) pode reabrir.
 
-export function fluxoDaFilial(db, ano, filialId) {
-  return db.prepare('SELECT * FROM fluxo_filial WHERE ano_ciclo = ? AND filial_id = ?').get(ano, filialId)
+export async function fluxoDaFilial(db, ano, filialId) {
+  return await db.get('SELECT * FROM fluxo_filial WHERE ano_ciclo = ? AND filial_id = ?', ano, filialId)
     || { ano_ciclo: ano, filial_id: filialId, status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null };
 }
 
-function eventosDaFilial(db, ano, filialId) {
-  return db.prepare('SELECT * FROM fluxo_eventos WHERE ano_ciclo = ? AND filial_id = ? ORDER BY id DESC LIMIT 30').all(ano, filialId);
+async function eventosDaFilial(db, ano, filialId) {
+  return await db.all('SELECT * FROM fluxo_eventos WHERE ano_ciclo = ? AND filial_id = ? ORDER BY id DESC LIMIT 30', ano, filialId);
 }
 
 // Quem pode alterar a distribuição em cada etapa. `usuario` null = chamada interna (sem perfil).
-export function exigirEdicao(db, ano, filialId, usuario = null) {
-  const { status } = fluxoDaFilial(db, ano, filialId);
+export async function exigirEdicao(db, ano, filialId, usuario = null) {
+  const { status } = await fluxoDaFilial(db, ano, filialId);
   if (status === 'VALIDADA') {
     throw new ErroNegocio(409, 'A distribuição desta agência já foi validada pelo GRD. Peça ao planejamento para reabrir antes de alterar.');
   }
@@ -38,86 +38,88 @@ export function exigirEdicao(db, ano, filialId, usuario = null) {
   }
 }
 
-function gravarFluxo(db, ano, filialId, campos, evento, usuario, observacao = null) {
-  const atual = fluxoDaFilial(db, ano, filialId);
+async function gravarFluxo(db, ano, filialId, campos, evento, usuario, observacao = null) {
+  const atual = await fluxoDaFilial(db, ano, filialId);
   const novo = { ...atual, ...campos, atualizado_em: agora() };
-  db.prepare(`INSERT INTO fluxo_filial (ano_ciclo, filial_id, status, enviado_em, enviado_por, validado_em, validado_por, atualizado_em)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (ano_ciclo, filial_id) DO UPDATE SET status = excluded.status, enviado_em = excluded.enviado_em,
-      enviado_por = excluded.enviado_por, validado_em = excluded.validado_em, validado_por = excluded.validado_por,
-      atualizado_em = excluded.atualizado_em`)
-    .run(ano, filialId, novo.status, novo.enviado_em, novo.enviado_por, novo.validado_em, novo.validado_por, novo.atualizado_em);
-  db.prepare('INSERT INTO fluxo_eventos (ano_ciclo, filial_id, evento, em, por, observacao) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(ano, filialId, evento, novo.atualizado_em, usuario, observacao);
+  await db.run(`INSERT INTO fluxo_filial (ano_ciclo, filial_id, status, enviado_em, enviado_por, validado_em, validado_por, atualizado_em)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ${db.sql.aoConflitar(['ano_ciclo', 'filial_id'],
+    ['status', 'enviado_em', 'enviado_por', 'validado_em', 'validado_por', 'atualizado_em'])}`,
+  ano, filialId, novo.status, novo.enviado_em, novo.enviado_por, novo.validado_em, novo.validado_por, novo.atualizado_em);
+  await db.run('INSERT INTO fluxo_eventos (ano_ciclo, filial_id, evento, em, por, observacao) VALUES (?, ?, ?, ?, ?, ?)',
+    ano, filialId, evento, novo.atualizado_em, usuario, observacao);
 }
 
 // ---------------------------------------------------------------- Motor de sugestão
 
-function buscarMeta(db, ano, filialId, segmentoId, produtoId) {
-  return db.prepare('SELECT * FROM metas_matriz WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?')
-    .get(ano, filialId, segmentoId, produtoId);
+async function buscarMeta(db, ano, filialId, segmentoId, produtoId) {
+  return db.get('SELECT * FROM metas_matriz WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?',
+    ano, filialId, segmentoId, produtoId);
 }
 
-function buscarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
-  return db.prepare('SELECT * FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?')
-    .get(ano, filialId, segmentoId, produtoId);
+async function buscarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
+  return db.get('SELECT * FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?',
+    ano, filialId, segmentoId, produtoId);
 }
+
+const marcadores = (lista) => lista.map(() => '?').join(', ');
 
 // Grupos que recebem meta de um par Agência + Segmento: ativos e com ao menos uma carteira ativa.
 // A composição considerada é a vigente (as carteiras que estão no grupo hoje).
-function gruposDoPar(db, filialId, segmentoId) {
-  const grupos = db.prepare(`SELECT * FROM grupos_carteira WHERE filial_id = ? AND segmento_id = ? AND status = 'ATIVO' ORDER BY nome`)
-    .all(filialId, segmentoId);
-  const carteirasDo = db.prepare("SELECT * FROM carteiras WHERE grupo_carteira_id = ? AND status = 'ATIVO' ORDER BY codigo_carteira");
-  return grupos.map((g) => ({ ...g, carteiras: carteirasDo.all(g.id) })).filter((g) => g.carteiras.length);
+async function gruposDoPar(db, filialId, segmentoId) {
+  const grupos = await db.all(`SELECT * FROM grupos_carteira WHERE filial_id = ? AND segmento_id = ? AND status = 'ATIVO' ORDER BY nome`,
+    filialId, segmentoId);
+  const carteiras = await db.all(`SELECT c.* FROM carteiras c JOIN grupos_carteira g ON g.id = c.grupo_carteira_id
+    WHERE g.filial_id = ? AND g.segmento_id = ? AND g.status = 'ATIVO' AND c.status = 'ATIVO' ORDER BY c.codigo_carteira`, filialId, segmentoId);
+  return grupos.map((g) => ({ ...g, carteiras: carteiras.filter((c) => c.grupo_carteira_id === g.id) })).filter((g) => g.carteiras.length);
 }
 
-function carteirasSemGrupo(db, filialId, segmentoId) {
-  return db.prepare(`SELECT codigo_carteira FROM carteiras WHERE filial_id = ? AND segmento_id = ? AND status = 'ATIVO'
-    AND grupo_carteira_id IS NULL ORDER BY codigo_carteira`).all(filialId, segmentoId).map((c) => c.codigo_carteira);
+async function carteirasSemGrupo(db, filialId, segmentoId) {
+  return (await db.all(`SELECT codigo_carteira FROM carteiras WHERE filial_id = ? AND segmento_id = ? AND status = 'ATIVO'
+    AND grupo_carteira_id IS NULL ORDER BY codigo_carteira`, filialId, segmentoId)).map((c) => c.codigo_carteira);
 }
 
 // Calcula shares e sazonalidade por grupo de carteira e grava a distribuição em rascunho
 // (ajustado = sugerido), substituindo a anterior do mesmo par.
-export function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
-  const ciclo = obterCiclo(db, ano);
-  exigirEdicao(db, ano, filialId, usuario);
-  const meta = buscarMeta(db, ano, filialId, segmentoId, produtoId);
+export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
+  const ciclo = await obterCiclo(db, ano);
+  await exigirEdicao(db, ano, filialId, usuario);
+  const meta = await buscarMeta(db, ano, filialId, segmentoId, produtoId);
   if (!meta) throw new ErroNegocio(404, 'Não há meta da Matriz para esta combinação de agência, segmento e produto.');
-  const produto = db.prepare('SELECT * FROM produtos WHERE id = ?').get(produtoId);
-  const grupos = gruposDoPar(db, filialId, segmentoId);
+  const produto = await db.get('SELECT * FROM produtos WHERE id = ?', produtoId);
+  const grupos = await gruposDoPar(db, filialId, segmentoId);
   if (!grupos.length) throw new ErroNegocio(422, 'Não há grupos de carteira ativos (com carteiras) neste segmento da agência para receber a meta.');
+  const idsCarteiras = grupos.flatMap((g) => g.carteiras.map((c) => c.id));
 
   const coluna = produto.unidade_medida === 'QUANTIDADE' ? 'quantidade_realizada' : 'valor_realizado';
   const observacoes = [];
-  const semGrupo = carteirasSemGrupo(db, filialId, segmentoId);
+  const semGrupo = await carteirasSemGrupo(db, filialId, segmentoId);
   if (semGrupo.length) observacoes.push(`Carteiras ativas sem grupo não recebem meta: ${semGrupo.join(', ')}.`);
 
   const historico = new Map();
   const realizado12m = new Map();
   const medias = new Array(12).fill(0);
-  const { ultimo } = db.prepare(`SELECT MAX(ano_mes) AS ultimo FROM historico_movimentacao
-    WHERE filial_id = ? AND produto_id = ? AND ano_mes < ?`).get(filialId, produtoId, `${ano}-01`);
+  const { ultimo } = await db.get(`SELECT MAX(ano_mes) AS ultimo FROM historico_movimentacao
+    WHERE filial_id = ? AND produto_id = ? AND ano_mes < ?`, filialId, produtoId, `${ano}-01`);
   if (ultimo) {
     const inicio = somarAnoMes(ultimo, -(ciclo.meses_historico - 1));
     const inicio12 = somarAnoMes(ultimo, -11);
-    const somaCarteira = db.prepare(`SELECT SUM(${coluna}) AS total, SUM(CASE WHEN ano_mes >= ? THEN ${coluna} ELSE 0 END) AS r12
-      FROM historico_movimentacao WHERE carteira_id = ? AND produto_id = ? AND ano_mes BETWEEN ? AND ?`);
+    const porCarteira = new Map((await db.all(`SELECT carteira_id, SUM(${coluna}) AS total, SUM(CASE WHEN ano_mes >= ? THEN ${coluna} ELSE 0 END) AS r12
+      FROM historico_movimentacao WHERE carteira_id IN (${marcadores(idsCarteiras)}) AND produto_id = ? AND ano_mes BETWEEN ? AND ?
+      GROUP BY carteira_id`, inicio12, ...idsCarteiras, produtoId, inicio, ultimo)).map((l) => [l.carteira_id, l]));
     for (const g of grupos) {
       let total = 0;
       let r12 = 0;
       for (const c of g.carteiras) {
-        const l = somaCarteira.get(inicio12, c.id, produtoId, inicio, ultimo);
-        total += l.total || 0;
-        r12 += l.r12 || 0;
+        total += porCarteira.get(c.id)?.total || 0;
+        r12 += porCarteira.get(c.id)?.r12 || 0;
       }
       historico.set(g.id, total);
       realizado12m.set(g.id, r12);
     }
-    const porMes = db.prepare(`SELECT CAST(substr(ano_mes, 6, 2) AS INTEGER) AS mes, SUM(${coluna}) AS total,
+    const porMes = await db.all(`SELECT ${db.sql.inteiro('substr(ano_mes, 6, 2)')} AS mes, SUM(${coluna}) AS total,
         COUNT(DISTINCT ano_mes) AS meses
       FROM historico_movimentacao WHERE filial_id = ? AND produto_id = ? AND ano_mes BETWEEN ? AND ?
-      GROUP BY mes`).all(filialId, produtoId, inicio, ultimo);
+      GROUP BY mes`, filialId, produtoId, inicio, ultimo);
     for (const l of porMes) medias[l.mes - 1] = l.total / l.meses;
     observacoes.push(`Histórico considerado: ${inicio} a ${ultimo} (${ciclo.meses_historico} meses), somando as carteiras que compõem cada grupo hoje.`);
   } else {
@@ -125,7 +127,9 @@ export function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { us
   }
 
   // Tamanho do grupo = soma das carteiras (última posição; sem posição, o cadastro). Inadimplência ponderada pelo volume.
-  const ultimaPosicao = db.prepare('SELECT * FROM posicao_carteira WHERE carteira_id = ? ORDER BY data_base DESC LIMIT 1');
+  const ultimaPosicao = new Map((await db.all(`SELECT p.* FROM posicao_carteira p WHERE p.carteira_id IN (${marcadores(idsCarteiras)})
+    AND p.data_base = (SELECT MAX(x.data_base) FROM posicao_carteira x WHERE x.carteira_id = p.carteira_id)`, ...idsCarteiras))
+    .map((p) => [p.carteira_id, p]));
   const datasBase = new Set();
   const semPosicao = [];
   const entrada = grupos.map((g) => {
@@ -165,37 +169,36 @@ export function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { us
     pesos_efetivos: pesosEfetivos,
   };
 
-  return transacao(db, () => {
-    db.prepare('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?')
-      .run(ano, filialId, segmentoId, produtoId);
-    const distId = Number(db.prepare(`INSERT INTO distribuicoes
+  return transacao(db, async () => {
+    await db.run('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?', ano, filialId, segmentoId, produtoId);
+    const { lastInsertRowid: distId } = await db.run(`INSERT INTO distribuicoes
         (ano_ciclo, filial_id, segmento_id, produto_id, meta_anual_base, parametros_json, sazonalidade_json, observacoes_json, gerada_em)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ano, filialId, segmentoId, produtoId, meta.valor_meta_anual, JSON.stringify(parametros),
-        JSON.stringify(sazonalidade), JSON.stringify(observacoes), agora()).lastInsertRowid);
-    const inserirItem = db.prepare(`INSERT INTO distribuicao_itens
-      (distribuicao_id, grupo_carteira_id, gerente_id, carteiras_json, share_historico, share_tamanho, share_final, realizado_12m, meta_sugerida_anual)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const inserirMes = db.prepare('INSERT INTO distribuicao_mensal (item_id, mes, valor_sugerido, valor_ajustado) VALUES (?, ?, ?, ?)');
-    grupos.forEach((g, i) => {
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, ano, filialId, segmentoId, produtoId, meta.valor_meta_anual, JSON.stringify(parametros),
+    JSON.stringify(sazonalidade), JSON.stringify(observacoes), agora());
+    const meses = [];
+    for (const [i, g] of grupos.entries()) {
       const s = shares[i];
-      const itemId = inserirItem.run(distId, g.id, g.gerente_id, JSON.stringify(g.carteiras.map((c) => c.id)),
-        s.H, s.P, s.S, realizado12m.get(g.id) || 0, sugestao[i].anual).lastInsertRowid;
-      sugestao[i].meses.forEach((v, m) => inserirMes.run(itemId, m + 1, v, v));
-    });
+      const { lastInsertRowid: itemId } = await db.run(`INSERT INTO distribuicao_itens
+        (distribuicao_id, grupo_carteira_id, gerente_id, carteiras_json, share_historico, share_tamanho, share_final, realizado_12m, meta_sugerida_anual)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, distId, g.id, g.gerente_id, JSON.stringify(g.carteiras.map((c) => c.id)),
+      s.H, s.P, s.S, realizado12m.get(g.id) || 0, sugestao[i].anual);
+      sugestao[i].meses.forEach((v, m) => meses.push([itemId, m + 1, v, v]));
+    }
+    await db.run(`INSERT INTO distribuicao_mensal (item_id, mes, valor_sugerido, valor_ajustado) VALUES ${meses.map(() => '(?, ?, ?, ?)').join(', ')}`,
+      ...meses.flat());
     return distId;
   });
 }
 
-function itensComMeses(db, distId) {
-  const itens = db.prepare(`SELECT i.*, g.nome AS grupo_nome, g.gerente_id AS gerente_atual_id,
+async function itensComMeses(db, distId) {
+  const itens = await db.all(`SELECT i.*, g.nome AS grupo_nome, g.gerente_id AS gerente_atual_id,
       ge.nome AS gerente_nome, ge.matricula AS gerente_matricula
     FROM distribuicao_itens i
     JOIN grupos_carteira g ON g.id = i.grupo_carteira_id
     LEFT JOIN gerentes ge ON ge.id = i.gerente_id
-    WHERE i.distribuicao_id = ? ORDER BY ge.nome IS NULL, ge.nome, g.nome`).all(distId);
-  const meses = db.prepare(`SELECT m.* FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id
-    WHERE i.distribuicao_id = ?`).all(distId);
+    WHERE i.distribuicao_id = ? ORDER BY ge.nome IS NULL, ge.nome, g.nome`, distId);
+  const meses = await db.all(`SELECT m.* FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id
+    WHERE i.distribuicao_id = ?`, distId);
   const porItem = new Map(itens.map((i) => [i.id, { sugeridos: new Array(12).fill(0), ajustados: new Array(12).fill(0) }]));
   for (const m of meses) {
     const alvo = porItem.get(m.item_id);
@@ -206,9 +209,9 @@ function itensComMeses(db, distId) {
 }
 
 // Motivos pelos quais a sugestão gravada não reflete mais o cadastro/meta atuais.
-function motivosDesatualizacao(db, dist, itens, meta, unidade) {
+async function motivosDesatualizacao(db, dist, itens, meta, unidade) {
   const motivos = [];
-  const atuais = new Map(gruposDoPar(db, dist.filial_id, dist.segmento_id).map((g) => [g.id, g]));
+  const atuais = new Map((await gruposDoPar(db, dist.filial_id, dist.segmento_id)).map((g) => [g.id, g]));
   const naDistribuicao = new Map(itens.map((i) => [i.grupo_carteira_id, i]));
   const novos = [...atuais.keys()].filter((id) => !naDistribuicao.has(id)).length;
   const removidos = [...naDistribuicao.keys()].filter((id) => !atuais.has(id)).length;
@@ -229,23 +232,23 @@ function motivosDesatualizacao(db, dist, itens, meta, unidade) {
   return { motivos, estrutural: novos + removidos + recompostos + trocas > 0 };
 }
 
-export function carregarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
-  const ciclo = obterCiclo(db, ano);
-  let dist = buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+export async function carregarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
+  const ciclo = await obterCiclo(db, ano);
+  let dist = await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
   if (!dist) {
-    gerarDistribuicao(db, ano, filialId, segmentoId, produtoId);
-    dist = buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+    await gerarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+    dist = await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
   }
-  const meta = buscarMeta(db, ano, filialId, segmentoId, produtoId);
-  const produto = db.prepare('SELECT * FROM produtos WHERE id = ?').get(produtoId);
-  const itens = itensComMeses(db, dist.id);
-  const codigos = new Map(db.prepare('SELECT id, codigo_carteira, nome FROM carteiras WHERE filial_id = ?').all(filialId).map((c) => [c.id, c]));
+  const meta = await buscarMeta(db, ano, filialId, segmentoId, produtoId);
+  const produto = await db.get('SELECT * FROM produtos WHERE id = ?', produtoId);
+  const itens = await itensComMeses(db, dist.id);
+  const codigos = new Map((await db.all('SELECT id, codigo_carteira, nome FROM carteiras WHERE filial_id = ?', filialId)).map((c) => [c.id, c]));
   return {
     id: dist.id,
-    fluxo: fluxoDaFilial(db, ano, filialId),
+    fluxo: await fluxoDaFilial(db, ano, filialId),
     ciclo,
-    filial: db.prepare('SELECT * FROM filiais WHERE id = ?').get(filialId),
-    segmento: db.prepare('SELECT * FROM segmentos WHERE id = ?').get(segmentoId),
+    filial: await db.get('SELECT * FROM filiais WHERE id = ?', filialId),
+    segmento: await db.get('SELECT * FROM segmentos WHERE id = ?', segmentoId),
     produto,
     meta_anual: meta ? meta.valor_meta_anual : 0,
     meta_anual_base: dist.meta_anual_base,
@@ -254,7 +257,7 @@ export function carregarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
     observacoes: JSON.parse(dist.observacoes_json),
     gerada_em: dist.gerada_em,
     atualizada_em: dist.atualizada_em,
-    desatualizacao: motivosDesatualizacao(db, dist, itens, meta, produto.unidade_medida),
+    desatualizacao: await motivosDesatualizacao(db, dist, itens, meta, produto.unidade_medida),
     itens: itens.map((i) => ({
       item_id: i.id,
       grupo_id: i.grupo_carteira_id,
@@ -274,22 +277,22 @@ export function carregarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
   };
 }
 
-export function regerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
-  gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario });
+export async function regerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
+  await gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario });
   return carregarDistribuicao(db, ano, filialId, segmentoId, produtoId);
 }
 
 // Grava os meses ajustados. A trava de alçada bloqueia o salvamento;
 // a soma zero é exigida apenas no envio/validação (o rascunho pode ficar com saldo).
-export function salvarDistribuicao(db, distId, itensEntrada, { usuario = null } = {}) {
-  const dist = db.prepare('SELECT * FROM distribuicoes WHERE id = ?').get(distId);
+export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = null } = {}) {
+  const dist = await db.get('SELECT * FROM distribuicoes WHERE id = ?', distId);
   if (!dist) throw new ErroNegocio(404, 'Distribuição não encontrada.');
-  exigirEdicao(db, dist.ano_ciclo, dist.filial_id, usuario);
+  await exigirEdicao(db, dist.ano_ciclo, dist.filial_id, usuario);
   if (!Array.isArray(itensEntrada) || !itensEntrada.length) throw new ErroNegocio(400, 'Nenhum item enviado.');
-  const ciclo = obterCiclo(db, dist.ano_ciclo);
-  const produto = db.prepare('SELECT * FROM produtos WHERE id = ?').get(dist.produto_id);
+  const ciclo = await obterCiclo(db, dist.ano_ciclo);
+  const produto = await db.get('SELECT * FROM produtos WHERE id = ?', dist.produto_id);
   const passo = passoDaUnidade(produto.unidade_medida);
-  const itens = new Map(itensComMeses(db, distId).map((i) => [i.grupo_carteira_id, i]));
+  const itens = new Map((await itensComMeses(db, distId)).map((i) => [i.grupo_carteira_id, i]));
 
   const violacoes = [];
   for (const entrada of itensEntrada) {
@@ -309,23 +312,24 @@ export function salvarDistribuicao(db, distId, itensEntrada, { usuario = null } 
     throw new ErroNegocio(422, `${violacoes.length} grupo(s) excedem a alçada de ±${ciclo.percentual_max_variacao_gn_bp / 100}% sobre a meta sugerida.`, violacoes);
   }
 
-  transacao(db, () => {
-    const atualizar = db.prepare('UPDATE distribuicao_mensal SET valor_ajustado = ? WHERE item_id = ? AND mes = ?');
+  await transacao(db, async () => {
     for (const entrada of itensEntrada) {
       const item = itens.get(entrada.grupo_id);
-      entrada.meses.forEach((v, m) => atualizar.run(v, item.id, m + 1));
+      for (const [m, v] of entrada.meses.entries()) {
+        await db.run('UPDATE distribuicao_mensal SET valor_ajustado = ? WHERE item_id = ? AND mes = ?', v, item.id, m + 1);
+      }
     }
-    db.prepare('UPDATE distribuicoes SET atualizada_em = ? WHERE id = ?').run(agora(), distId);
+    await db.run('UPDATE distribuicoes SET atualizada_em = ? WHERE id = ?', agora(), distId);
   });
   return situacaoDistribuicao(db, dist, ciclo);
 }
 
 // Totais e pendências de uma distribuição gravada.
-function situacaoDistribuicao(db, dist, ciclo) {
-  const meta = buscarMeta(db, dist.ano_ciclo, dist.filial_id, dist.segmento_id, dist.produto_id);
-  const linhas = db.prepare(`SELECT i.grupo_carteira_id, i.meta_sugerida_anual AS sugerido, SUM(m.valor_ajustado) AS ajustado
+async function situacaoDistribuicao(db, dist, ciclo) {
+  const meta = await buscarMeta(db, dist.ano_ciclo, dist.filial_id, dist.segmento_id, dist.produto_id);
+  const linhas = await db.all(`SELECT i.grupo_carteira_id, i.meta_sugerida_anual AS sugerido, SUM(m.valor_ajustado) AS ajustado
     FROM distribuicao_itens i JOIN distribuicao_mensal m ON m.item_id = i.id
-    WHERE i.distribuicao_id = ? GROUP BY i.id`).all(dist.id);
+    WHERE i.distribuicao_id = ? GROUP BY i.id, i.grupo_carteira_id, i.meta_sugerida_anual`, dist.id);
   const distribuido = soma(linhas.map((l) => l.ajustado));
   const metaAnual = meta ? meta.valor_meta_anual : 0;
   return {
@@ -341,43 +345,44 @@ function situacaoDistribuicao(db, dist, ciclo) {
 
 // Visão da agência: todos os pares Segmento + Produto com meta, gerando sob demanda
 // a sugestão dos pares ainda não abertos, e as pendências que impedem enviar/validar.
-export function resumoFilial(db, ano, filialId) {
-  const ciclo = obterCiclo(db, ano);
-  const filial = db.prepare('SELECT * FROM filiais WHERE id = ?').get(filialId);
+export async function resumoFilial(db, ano, filialId) {
+  const ciclo = await obterCiclo(db, ano);
+  const filial = await db.get('SELECT * FROM filiais WHERE id = ?', filialId);
   if (!filial) throw new ErroNegocio(404, 'Agência não encontrada.');
-  const fluxo = fluxoDaFilial(db, ano, filialId);
-  const grd = filial.grd_id ? db.prepare('SELECT id, matricula, nome FROM grds WHERE id = ?').get(filial.grd_id) : null;
-  const metas = db.prepare(`SELECT m.*, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
+  const fluxo = await fluxoDaFilial(db, ano, filialId);
+  const grd = filial.grd_id ? await db.get('SELECT id, matricula, nome FROM grds WHERE id = ?', filial.grd_id) : null;
+  const metas = await db.all(`SELECT m.*, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
       p.codigo AS produto_codigo, p.nome AS produto_nome, p.unidade_medida, p.natureza_meta
     FROM metas_matriz m JOIN segmentos s ON s.id = m.segmento_id JOIN produtos p ON p.id = m.produto_id
-    WHERE m.ano_ciclo = ? AND m.filial_id = ? ORDER BY s.nome, p.nome`).all(ano, filialId);
+    WHERE m.ano_ciclo = ? AND m.filial_id = ? ORDER BY s.nome, p.nome`, ano, filialId);
 
-  const pares = metas.map((m) => {
+  const pares = [];
+  for (const m of metas) {
     const par = {
       segmento_id: m.segmento_id, segmento_codigo: m.segmento_codigo, segmento_nome: m.segmento_nome,
       produto_id: m.produto_id, produto_codigo: m.produto_codigo, produto_nome: m.produto_nome,
       unidade_medida: m.unidade_medida, natureza_meta: m.natureza_meta,
       meta: m.valor_meta_anual, distribuido: 0, delta: m.valor_meta_anual, violacoes: 0, erro: null, desatualizada: false,
     };
-    let dist = buscarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
+    let dist = await buscarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
     if (!dist && fluxo.status !== 'VALIDADA') {
       try {
-        gerarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
-        dist = buscarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
+        await gerarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
+        dist = await buscarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
       } catch (e) {
         if (!(e instanceof ErroNegocio)) throw e;
         par.erro = e.message;
       }
     }
     if (dist) {
-      Object.assign(par, situacaoDistribuicao(db, dist, ciclo));
-      const { estrutural } = motivosDesatualizacao(db, dist, itensComMeses(db, dist.id), m, m.unidade_medida);
+      Object.assign(par, await situacaoDistribuicao(db, dist, ciclo));
+      const { estrutural } = await motivosDesatualizacao(db, dist, await itensComMeses(db, dist.id), m, m.unidade_medida);
       par.desatualizada = estrutural;
     } else if (!par.erro) {
       par.erro = 'Distribuição não gerada.';
     }
-    return par;
-  });
+    pares.push(par);
+  }
 
   const pendencias = [];
   if (!pares.length) pendencias.push('Não há metas da Matriz para esta agência no ciclo.');
@@ -393,7 +398,7 @@ export function resumoFilial(db, ano, filialId) {
   const semPendencias = pendencias.length === 0;
   return {
     ano, filial, grd, ciclo, fluxo, pares, pendencias,
-    eventos: eventosDaFilial(db, ano, filialId),
+    eventos: await eventosDaFilial(db, ano, filialId),
     pode_enviar: fluxo.status === 'RASCUNHO' && semPendencias && Boolean(grd),
     pode_validar: fluxo.status !== 'VALIDADA' && semPendencias,
   };
@@ -404,53 +409,53 @@ const exigirSemPendencias = (resumo, acao) => {
 };
 
 // Agência → GRD.
-export function enviarFilial(db, ano, filialId, usuario = null) {
-  const resumo = resumoFilial(db, ano, filialId);
+export async function enviarFilial(db, ano, filialId, usuario = null) {
+  const resumo = await resumoFilial(db, ano, filialId);
   if (resumo.fluxo.status !== 'RASCUNHO') throw new ErroNegocio(409, 'A distribuição desta agência já foi enviada.');
   if (!resumo.grd) throw new ErroNegocio(422, 'A agência não tem GRD vinculado. Peça ao planejamento para indicar o GRD no cadastro da agência.');
   exigirSemPendencias(resumo, 'enviada');
-  transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'ENVIADA', enviado_em: agora(), enviado_por: usuario }, 'ENVIAR', usuario));
+  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'ENVIADA', enviado_em: agora(), enviado_por: usuario }, 'ENVIAR', usuario));
   return resumoFilial(db, ano, filialId);
 }
 
 // GRD: valida o que a agência enviou ou, direto no rascunho, o que o modelo sugeriu.
-export function validarFilial(db, ano, filialId, usuario = null) {
-  const resumo = resumoFilial(db, ano, filialId);
+export async function validarFilial(db, ano, filialId, usuario = null) {
+  const resumo = await resumoFilial(db, ano, filialId);
   if (resumo.fluxo.status === 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência já está validada neste ciclo.');
   exigirSemPendencias(resumo, 'validada');
   const direto = resumo.fluxo.status === 'RASCUNHO';
-  transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'VALIDADA', validado_em: agora(), validado_por: usuario }, 'VALIDAR', usuario,
+  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'VALIDADA', validado_em: agora(), validado_por: usuario }, 'VALIDAR', usuario,
     direto ? 'Validada sem envio da agência (rascunho).' : null));
   return resumoFilial(db, ano, filialId);
 }
 
-export function devolverFilial(db, ano, filialId, usuario = null, motivo = '') {
+export async function devolverFilial(db, ano, filialId, usuario = null, motivo = '') {
   const texto = String(motivo ?? '').trim();
   if (!texto) throw new ErroNegocio(422, 'Informe o motivo da devolução para a agência.');
-  if (fluxoDaFilial(db, ano, filialId).status !== 'ENVIADA') throw new ErroNegocio(409, 'Só é possível devolver uma distribuição enviada para validação.');
-  transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'RASCUNHO', enviado_em: null, enviado_por: null }, 'DEVOLVER', usuario, texto.slice(0, 1000)));
+  if ((await fluxoDaFilial(db, ano, filialId)).status !== 'ENVIADA') throw new ErroNegocio(409, 'Só é possível devolver uma distribuição enviada para validação.');
+  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'RASCUNHO', enviado_em: null, enviado_por: null }, 'DEVOLVER', usuario, texto.slice(0, 1000)));
   return resumoFilial(db, ano, filialId);
 }
 
-export function reabrirFilial(db, ano, filialId, usuario = null, motivo = '') {
-  if (fluxoDaFilial(db, ano, filialId).status !== 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência não está validada neste ciclo.');
-  transacao(db, () => gravarFluxo(db, ano, filialId,
+export async function reabrirFilial(db, ano, filialId, usuario = null, motivo = '') {
+  if ((await fluxoDaFilial(db, ano, filialId)).status !== 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência não está validada neste ciclo.');
+  await transacao(db, () => gravarFluxo(db, ano, filialId,
     { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null }, 'REABRIR', usuario,
     String(motivo ?? '').trim().slice(0, 1000) || null));
   return resumoFilial(db, ano, filialId);
 }
 
 // Regera todas as sugestões das agências em rascunho no ciclo (após mudança de pesos/curva).
-export function regerarCiclo(db, ano) {
-  obterCiclo(db, ano);
-  const dists = db.prepare(`SELECT d.* FROM distribuicoes d
+export async function regerarCiclo(db, ano) {
+  await obterCiclo(db, ano);
+  const dists = await db.all(`SELECT d.* FROM distribuicoes d
     WHERE d.ano_ciclo = ? AND NOT EXISTS (SELECT 1 FROM fluxo_filial f
-      WHERE f.ano_ciclo = d.ano_ciclo AND f.filial_id = d.filial_id AND f.status <> 'RASCUNHO')`).all(ano);
+      WHERE f.ano_ciclo = d.ano_ciclo AND f.filial_id = d.filial_id AND f.status <> 'RASCUNHO')`, ano);
   let regeradas = 0;
   const falhas = [];
   for (const d of dists) {
     try {
-      gerarDistribuicao(db, ano, d.filial_id, d.segmento_id, d.produto_id);
+      await gerarDistribuicao(db, ano, d.filial_id, d.segmento_id, d.produto_id);
       regeradas++;
     } catch (e) {
       if (!(e instanceof ErroNegocio)) throw e;
@@ -461,13 +466,14 @@ export function regerarCiclo(db, ano) {
 }
 
 // `permitidas`: Set de ids das agências visíveis ao usuário, ou null para todas.
-export function painel(db, ano, permitidas = null) {
-  obterCiclo(db, ano);
-  const filiais = db.prepare("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial").all()
+export async function painel(db, ano, permitidas = null) {
+  await obterCiclo(db, ano);
+  const filiais = (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))
     .filter((f) => !permitidas || permitidas.has(f.id));
-  return filiais.map((f) => {
-    const r = resumoFilial(db, ano, f.id);
-    return {
+  const linhas = [];
+  for (const f of filiais) {
+    const r = await resumoFilial(db, ano, f.id);
+    linhas.push({
       filial: f,
       grd: r.grd,
       fluxo: r.fluxo,
@@ -476,6 +482,7 @@ export function painel(db, ano, permitidas = null) {
       pendencias: r.pendencias,
       pode_enviar: r.pode_enviar,
       pode_validar: r.pode_validar,
-    };
-  });
+    });
+  }
+  return linhas;
 }

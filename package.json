@@ -1,17 +1,23 @@
 {
   "name": "distribuicao-metas",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "private": true,
   "description": "Desdobramento e distribuição de metas (Top-Down e Bottom-Up) para cooperativas de crédito",
   "type": "module",
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server.js",
-    "seed": "node --disable-warning=ExperimentalWarning src/seed.js",
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server.js",
+    "seed": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/seed.js",
     "test": "node --disable-warning=ExperimentalWarning --test",
-    "backup": "node --disable-warning=ExperimentalWarning src/backup.js",
+    "test:mysql": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning --test --test-concurrency=1",
+    "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/backup.js",
+    "usuarios": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/usuarios-cli.js",
+    "build": "node deploy/empacotar-linux.mjs",
     "empacotar": "powershell -NoProfile -ExecutionPolicy Bypass -File empacotar.ps1"
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "dependencies": {
+    "mysql2": "3.24.6"
   }
 }

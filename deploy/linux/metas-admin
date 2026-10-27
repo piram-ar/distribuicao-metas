@@ -1,0 +1,14 @@
+#!/bin/bash
+# Administração de usuários da Distribuição de Metas pelo terminal (instalado em /usr/local/bin/metas-admin).
+#   sudo metas-admin criar-admin <login> <nome completo>
+#   sudo metas-admin redefinir-senha <login>
+#   sudo metas-admin listar
+# Roda como o usuário de serviço "metas", com as mesmas variáveis do serviço (metas.env).
+set -euo pipefail
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Execute com sudo: sudo metas-admin $*" >&2
+  exit 1
+fi
+cd /opt/distribuicao-metas/current
+exec runuser -u metas -- @NODE@ --disable-warning=ExperimentalWarning --env-file=/etc/distribuicao-metas/metas.env \
+  /opt/distribuicao-metas/current/src/usuarios-cli.js "$@"

@@ -3,7 +3,7 @@
 Este arquivo guarda o contexto e as decisões que não ficam óbvias lendo o código. Leia antes de alterar o
 projeto e atualize-o junto com qualquer mudança de regra, arquitetura ou processo. O histórico de versões e
 das decisões está em [docs/HISTORICO.md](docs/HISTORICO.md); o usuário final usa o [README](README.md) e a TI o
-[INSTALACAO.md](INSTALACAO.md).
+[docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md) (produção) ou o [INSTALACAO.md](INSTALACAO.md) (Windows).
 
 ## O que é
 
@@ -16,16 +16,25 @@ carteiras → associados → produtos**. O gerente de negócios atua sobre grupo
 e o acompanhamento dos resultados são sempre no nível do grupo. No código e no banco a agência ainda se chama
 `filial` (`filiais`, `filial_id`, `codigo_filial`); na interface o termo é **agência**.
 
-Destino: uma VM Windows Server da cooperativa, acessada pela rede interna, com login pelo Microsoft Entra ID.
+Destino de produção (desde a v1.3): servidor **Rocky Linux 9.4** com **Apache** como proxy reverso HTTPS, serviço
+systemd e login com **usuário e senha cadastrados na aplicação**. Desde a v1.4 o banco de produção é um **MySQL
+8.0** (8.0.46) em servidor separado: o DBA cria o schema vazio e o usuário, e a aplicação cria as tabelas. O
+servidor tem Python 3.9, que a aplicação não usa. Desenvolvimento e testes usam SQLite.
+O pacote Windows Server com Entra ID (v1.1/v1.2) continua funcionando, mas não é mais o alvo principal.
 
 ## Comandos
 
 ```powershell
 npm.cmd start         # dev: http://127.0.0.1:3000, dados de exemplo e login simulado
-npm.cmd test          # todos os testes (node --test); precisam passar antes de empacotar
+npm.cmd test          # todos os testes (node --test, SQLite em memória); precisam passar antes de empacotar
+npm.cmd run test:mysql  # mesma suíte num schema MySQL de teste: TEST_MYSQL_URL=mysql://u:s@host:3306/schema?ssl=true&verificar=ca
 npm.cmd run seed      # recria data/metas.db com os dados de exemplo
-npm.cmd run empacotar # roda os testes e gera dist/distribuicao-metas-<versão>.zip + .sha256
+npm.cmd run build     # roda os testes e gera dist/distribuicao-metas-<versão>-linux.tar.gz + .sha256 (produção)
+npm.cmd run empacotar # pacote Windows: dist/distribuicao-metas-<versão>.zip + .sha256
+npm.cmd run usuarios -- criar-admin <login> <nome>   # usuário com senha temporária (login local)
 ```
+
+`npm start`, `seed`, `backup` e `usuarios` carregam o `.env` da raiz, se existir (modelo: `.env.exemplo`).
 
 Use `npm.cmd` (não `npm`) no PowerShell: a política de execução da máquina de desenvolvimento bloqueia o
 `npm.ps1`. Não altere a política de execução; `iniciar-local.cmd` também sobe o servidor. Para testar a
@@ -34,9 +43,15 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ## Princípios que não devem ser quebrados
 
-- **Zero dependências npm.** Só Node.js (22.13+, alvo 24 LTS) com o SQLite embutido (`node:sqlite`). A única
-  biblioteca de terceiros é o SheetJS, embutido em `public/vendor/xlsx.mjs` (com a licença ao lado), para a
-  aplicação funcionar sem internet. Não adicione pacotes sem decisão explícita.
+- **Uma única dependência npm: `mysql2`** (decisão do usuário na v1.4), carregada só com `DB_CLIENT=mysql` e
+  embutida no pacote de produção. O resto é Node.js (22.13+, alvo 24 LTS) com o SQLite embutido (`node:sqlite`) e
+  o SheetJS em `public/vendor/xlsx.mjs` (com a licença ao lado), para funcionar sem internet. Não adicione pacotes
+  sem decisão explícita.
+- **Os dois bancos se comportam igual.** Todo acesso passa pela interface assíncrona de `src/db.js` (sempre com
+  `await`), com parâmetros `?` e SQL que roda nos dois. O que difere fica em `db.sql.*`. Regra de unicidade e
+  tamanho de texto é conferida pela aplicação antes de gravar (`exigirChaveLivre`, `tamanhoMaximo` em
+  `src/cadastros.js`), não deixada para o banco. Funcionalidade nova ganha teste que roda nos dois
+  (`npm test` e `npm run test:mysql`).
 - **Sem etapa de build.** O front-end é uma SPA em JavaScript puro (módulos ES, roteador por hash) servida de
   `public/`.
 - **Precisão decimal:** todo valor monetário/quantidade é inteiro escalado por 100; percentuais em pontos-base.
@@ -58,31 +73,56 @@ usuário (a SPA não recarrega só com mudança de hash).
 | Camada | Arquivos |
 |---|---|
 | Motor de cálculo (compartilhado) | `shared/engine.js`, `shared/numeros.js` |
-| Banco: schema, migrações, transações | `src/db.js` |
+| Banco: interface comum e erros de restrição | `src/db.js` |
+| SQLite: esquema, migrações (v1.0 → v1.2) e adaptador | `src/db-sqlite.js` |
+| MySQL: esquema versionado, pool, TLS, mensagens de conexão | `src/db-mysql.js` |
+| Cópia SQLite → MySQL (`importar-sqlite`) | `src/copiar-sqlite-mysql.js` |
 | Cadastros genéricos e importação de cadastros | `src/entidades.js`, `src/cadastros.js` |
 | Vínculos com vigência | `src/vinculos.js` |
 | Importação de metas, histórico e posição | `src/importacao.js` |
 | Sugestão por grupo, mesa, travas e fluxo de validação | `src/mesa.js` |
 | Exportação para o Power BI | `src/exportacao.js` |
 | Perfis, permissões, usuários e auditoria | `src/acesso.js` |
-| Login (Entra ID / simulado), sessões, OIDC | `src/auth.js`, `src/oidc.js` |
-| Configuração | `src/config.js` |
+| Login (local / Entra ID / simulado), sessões, OIDC | `src/auth.js`, `src/oidc.js` |
+| Senhas (scrypt, senha temporária, regras) e CLI de usuários | `src/senhas.js`, `src/usuarios-cli.js` |
+| Configuração por variáveis de ambiente | `src/config.js` (referência em `docs/VARIAVEIS-AMBIENTE.md`) |
 | API HTTP e servidor | `src/api.js`, `server.js` |
 | Interface | `public/index.html`, `public/js/*.js` (tema em `public/js/tema.js`), `public/styles.css` |
+| Pacote e deploy Linux (produção) | `deploy/empacotar-linux.mjs`, `deploy/linux/*` |
 | Instalação no Windows Server | `scripts/*.ps1`, `empacotar.ps1` |
-| Testes | `test/*.test.js` |
+| Testes (`test/apoio.js` escolhe SQLite ou MySQL) | `test/*.test.js` |
 
 ### Banco
 
-- Schema em `SCHEMA` (`src/db.js`), com `CREATE TABLE IF NOT EXISTS`, e versão em `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 2). Mudança que altera CHECK ou remove coluna exige migração com reconstrução de
-  tabela (ver `migrarParaV2`: renomeia com `legacy_alter_table = ON`, recria pelo SCHEMA, copia, apaga, confere
-  `foreign_key_check`). Coluna nova simples vai em `COLUNAS_NOVAS`. Toda migração ganha um teste com um banco no
-  formato antigo (`test/vinculos.test.js`).
-- `transacao()` vira savepoint quando já há transação aberta (a importação de cadastros roda linha a linha em
-  savepoints dentro de uma transação).
-- O banco fica em `data\metas.db` dentro da pasta de instalação (`dbPath` no `config.json`); o instalador
-  preserva `data\` nas atualizações. No repositório, `data/` está no `.gitignore`.
+- Interface (`src/db.js`): `get`, `all`, `run` → `{ changes, lastInsertRowid }`, `exec`, `consultar` →
+  `{ colunas, linhas }`, `transacao(fn, { desfazer })`, `fechar`, e `db.sql.*` (`inserirIgnorando`, `aoConflitar`,
+  `listar`, `fimDoMes`, `inteiro`). `abrirBanco(config.banco)` escolhe pelo `DB_CLIENT`. Erros de restrição dos
+  dois bancos viram o mesmo formato em `classificarErroSql` (api.js responde 409/422 legível).
+- **Transações**: `transacao()` vira savepoint quando já há uma aberta no mesmo fluxo (AsyncLocalStorage). No
+  MySQL cada transação usa uma conexão própria do pool. No SQLite (uma conexão), as consultas de outras requisições
+  esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
+  fim.
+- **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
+  (`VERSAO_ESQUEMA`, hoje 2); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
+  reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 1); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
+  Toda migração ganha teste.
+- Tipos no MySQL: ids `INT`, valores ×100 `BIGINT`, datas e instantes como texto ISO (`VARCHAR`), como no SQLite.
+  Colação `utf8mb4_0900_as_ci`. O índice único "só do vínculo vigente" (`WHERE fim IS NULL` no SQLite) é uma
+  coluna gerada `vigente_<dono>` com índice único. Índices únicos compostos têm o nome das colunas separadas por
+  `__` (a mensagem de duplicidade usa isso). A sessão MySQL usa `PIPES_AS_CONCAT` (o `||` concatena como no
+  SQLite), sem `ONLY_FULL_GROUP_BY`, com `decimalNumbers` (SUM chega como Number) e `FOUND_ROWS` (`changes` =
+  linhas encontradas, como no SQLite).
+- Cargas grandes gravam em lotes de 500 linhas por INSERT (`inserirEmLotes` em `src/importacao.js`); a geração da
+  sugestão busca histórico e posição de todas as carteiras do par numa consulta só. Evite consulta por linha em
+  laço: no MySQL cada uma é uma ida à rede.
+- Em dev o banco fica em `data/metas.db` (no `.gitignore`). Produção: MySQL (`DB_*`), ou SQLite com
+  `DB_PATH=/var/lib/distribuicao-metas/metas.db`. No Windows, `data\metas.db` na pasta de instalação.
+- SQLite: `PRAGMA busy_timeout = 5000`, porque o `metas-admin` escreve no banco com o serviço no ar.
+- TLS do MySQL (`DB_SSL_VERIFY`): `completa` (CA + nome, `verifyIdentity` do mysql2), `ca` (só a cadeia: certificado
+  autogerado do MySQL) e `nenhuma`. As falhas de TLS chegam como `HANDSHAKE_SSL_ERROR`; a causa vem da mensagem
+  original (`explicarErro`).
 
 ### Distribuição por grupo (v1.2)
 
@@ -100,8 +140,22 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ### Acesso
 
-- Modos (`auth.modo`): `entra` (produção), `simulado` (dev; só com host loopback; escolhe um usuário de
-  exemplo) e `desativado` (sem login, todos são administrador; instalações antigas sem a seção `auth`).
+- Configuração: variáveis de ambiente (`src/config.js`); `config.json` só para instalações Windows, com as
+  variáveis tendo precedência. `APP_ENV` = `development` (padrão sem config.json) ou `production` (padrão com
+  config.json); produção exige `DB_PATH` e `PUBLIC_URL` https na raiz do site, recusa login simulado e seed.
+- Modos (`AUTH_MODE`): `local` (produção: usuário e senha), `entra`, `simulado` (só development com host
+  loopback) e `desativado` (sem login; instalações Windows antigas sem a seção `auth`).
+- Login local: senha só como hash **scrypt** (`scrypt$logN$r$p$sal$hash`, N=2^15, r=8, p=1, sal de 16 bytes),
+  comparado com `timingSafeEqual`. O administrador nunca escolhe senha: cadastro e "Nova senha" geram uma
+  temporária (12 caracteres sem ambíguos), mostrada uma vez na resposta (`senha_temporaria_gerada`, fora da
+  auditoria), com `senha_temporaria = 1`. Com ela, a sessão só abre `/auth/trocar-senha` e as rotas
+  `naTrocaDeSenha` (`/api/sessao`, `/api/meta`, sair); o resto devolve **428**. Regras da nova senha em
+  `validarNovaSenha` (tamanho `PASSWORD_MIN_LENGTH`, letras e números, sem login/nome). Bloqueio após
+  `LOGIN_MAX_FAILURES` por `LOGIN_LOCK_MINUTES`, mais 30 falhas por IP em 15 min (em memória). Login inexistente
+  confere um hash fictício (mesmo tempo) e recebe a mesma mensagem. Trocar a senha encerra as outras sessões;
+  "Nova senha" encerra todas. `obterUsuario`/`listarUsuarios` removem `senha_hash` (expõem só `possui_senha`).
+- Primeiro administrador do login local: `metas-admin criar-admin` (Linux) / `npm run usuarios -- criar-admin`.
+- IP do cliente com `TRUST_PROXY=true`: último item do `X-Forwarded-For` (o que o Apache acrescentou).
 - OIDC: authorization code + PKCE, cliente confidencial com segredo. O `id_token` é validado manualmente (RS256
   via JWKS; iss, aud, tid, exp/nbf com 300 s de tolerância, nonce, oid). O `state` fica preso ao cookie
   `metas_login`.
@@ -130,6 +184,27 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ## Implantação
 
+### Linux (produção) — ver docs/DEPLOY-LINUX.md, docs/MYSQL.md e docs/APACHE.md
+
+- `npm run build` (`deploy/empacotar-linux.mjs`) gera o `.tar.gz` montando o tar no próprio Node, com dono root e
+  modos 644/755 (o `tar.exe` do Windows gravaria 666/777). Textos vão com LF (exceto `public/vendor` e
+  `node_modules`). As dependências de produção do `package-lock.json` (mysql2) vão em `app/node_modules`.
+  `--node <node-vX-linux-x64.tar.xz>` embute o runtime para servidor sem internet.
+- O `metas.env.exemplo` vem com `DB_CLIENT=mysql` e valores de exemplo; o `instalar.sh` para enquanto `DB_HOST` ou
+  `DB_PASSWORD` estiverem com o exemplo. Com MySQL, ele não faz backup local nem ativa o timer de backup (o
+  backup é do DBA) e avisa para confirmar o backup antes de atualizar.
+- `deploy/linux/instalar.sh` (idempotente, como root): Node 22.13+ (`runtime/` do pacote, `/opt/nodejs` ou
+  PATH), usuário de serviço `metas`, `/etc/distribuicao-metas/metas.env` (root:metas 640), aplicação em
+  `/opt/distribuicao-metas/releases/<versão>` com link `current` (mantém 3), backup antes de atualizar, unidades
+  systemd com `@NODE@` substituído (serviço endurecido, só `/var/lib/distribuicao-metas` gravável), timer de
+  backup diário e `/usr/local/bin/metas-admin`; confere `/api/saude` no fim.
+- Apache: `ProxyPass / http://127.0.0.1:3000/`; a aplicação só funciona na raiz de um nome (caminhos absolutos).
+  SELinux exige `httpd_can_network_connect` (ou a porta como `http_port_t`). A aplicação não aceita HEAD.
+- O Rocky 9.4 não traz Node 22 no AppStream (streams 18/20, sem `node:sqlite`): use o Node oficial em `/opt`.
+- O `.gitattributes` força LF em `.sh`, `.service`, `.timer`, `.conf` e nos arquivos sem extensão de `deploy/linux`.
+
+### Windows Server
+
 - `instalar.ps1` (como administrador) copia a aplicação, grava o `config.json` com ACL restrita, registra uma
   tarefa agendada como NETWORK SERVICE e, com `-AbrirFirewall` e `-BackupDiario`, libera a porta e agenda o
   backup diário. Atualizar = rodar de novo com o pacote novo; a configuração existente é preservada e o banco
@@ -148,10 +223,18 @@ usuário (a SPA não recarrega só com mudança de hash).
 - Fluxo de versão: atualizar `version` no `package.json` → atualizar `INSTALACAO.md`/README e
   `docs/HISTORICO.md` → `npm.cmd run empacotar` → commit → tag e Release `v<versão>` com o `.zip` e o `.sha256`
   (o pacote não vai para o Git; `dist/` está no `.gitignore`). Commit, push e Release só com o pedido do usuário.
-- Release no GitHub: `gh release create v<versão> dist/distribuicao-metas-<versão>.zip dist/distribuicao-metas-<versão>.zip.sha256`.
+  Desde a v1.3 o pacote principal é o `-linux.tar.gz` (`npm.cmd run build`).
+- Release no GitHub: `gh release create v<versão> dist/distribuicao-metas-<versão>-linux.tar.gz dist/distribuicao-metas-<versão>-linux.tar.gz.sha256`.
   O `gh` está em `C:\Program Files\GitHub CLI\gh.exe`.
 
 ## Pendências conhecidas
+
+- O `instalar.sh` não rodou num Rocky Linux real (validados: sintaxe bash, conteúdo e permissões do pacote, e a
+  aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
+- MySQL validado com um 8.0.46 local (Windows, portátil): a suíte completa, as mensagens de conexão e TLS, a cópia
+  SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da cooperativa.
+- O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
+- O Painel faz várias consultas por agência; com muitas agências e latência alta até o MySQL, pode ficar lento.
 
 - O `instalar.ps1` ainda não rodou de ponta a ponta numa VM (só validação de sintaxe e testes parciais).
 - O login com um tenant real do Entra ID não foi testado (apenas cliente simulado e descoberta OIDC real).

@@ -1,5 +1,9 @@
 # Guia de instalação — Distribuição de Metas no Windows Server
 
+> **Produção em Linux:** desde a versão 1.3 o ambiente de produção previsto é Rocky Linux com Apache e login com
+> usuário e senha. Use [docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md). Este guia continua válido para instalações em
+> Windows Server com login pelo Microsoft Entra ID.
+
 Passo a passo para instalar a aplicação em uma VM com **Windows Server 2025** (também vale para o 2022), com
 login pelo **Microsoft Entra ID** (antigo Azure AD, o mesmo login do Microsoft 365).
 Tempo estimado: 40 minutos, incluindo o registro do aplicativo no Entra ID.

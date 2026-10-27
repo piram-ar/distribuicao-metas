@@ -14,21 +14,33 @@ const raiz = path.dirname(fileURLToPath(import.meta.url));
 const config = carregarConfig(raiz);
 const log = (msg) => console.log(`[${new Date().toISOString()}] ${msg}`);
 
-const db = abrirBanco(config.dbPath);
-log(`Banco de dados: ${config.dbPath}`);
-if (config.carregarDadosExemplo && bancoVazio(db)) {
-  popularSeed(db);
+let db;
+try {
+  db = await abrirBanco(config.banco, { log });
+} catch (erro) {
+  log(`Não foi possível abrir o banco de dados. ${erro.message}`);
+  process.exit(1);
+}
+log(`Ambiente: ${config.ambiente} · banco de dados: ${config.banco.descricao}`);
+if (config.carregarDadosExemplo && await bancoVazio(db)) {
+  await popularSeed(db);
   log('Banco vazio: dados de exemplo carregados (ciclo 2027).');
 }
 
 const { auth: opcoesAuth } = config;
-if (opcoesAuth.modo === 'simulado') garantirUsuariosExemplo(db);
-for (const login of garantirAdministradores(db, opcoesAuth.administradores)) log(`Administrador inicial cadastrado: ${login}`);
-if (opcoesAuth.modo !== 'desativado' && !db.prepare("SELECT 1 FROM usuarios WHERE perfil = 'ADMINISTRADOR' AND status = 'ATIVO'").get()) {
-  log('Atenção: não há administrador ativo. Informe auth.administradores no config.json e reinicie.');
+if (opcoesAuth.modo === 'simulado') await garantirUsuariosExemplo(db);
+if (opcoesAuth.modo === 'entra') {
+  for (const login of await garantirAdministradores(db, opcoesAuth.administradores)) log(`Administrador inicial cadastrado: ${login}`);
+}
+const condicaoAdmin = opcoesAuth.modo === 'local' ? ' AND senha_hash IS NOT NULL' : '';
+if (opcoesAuth.modo !== 'desativado' && !await db.get(`SELECT 1 FROM usuarios WHERE perfil = 'ADMINISTRADOR' AND status = 'ATIVO'${condicaoAdmin}`)) {
+  log(opcoesAuth.modo === 'local'
+    ? 'Atenção: não há administrador com senha. Crie o primeiro com "metas-admin criar-admin <login> <nome>" (ou node src/usuarios-cli.js).'
+    : 'Atenção: não há administrador ativo. Informe ENTRA_ADMINS (ou auth.administradores no config.json) e reinicie.');
 }
 const auth = criarAutenticacao(db, opcoesAuth, { confiarProxy: config.confiarProxy, log });
 log({
+  local: `Autenticação: usuário e senha da aplicação (endereço público ${opcoesAuth.urlPublica ?? 'não informado'}).`,
   entra: `Autenticação: Microsoft Entra ID (locatário ${opcoesAuth.tenantId}, retorno ${new URL('/auth/retorno', opcoesAuth.urlPublica || 'http://localhost').href}).`,
   simulado: 'Autenticação: login simulado (desenvolvimento) — escolha o usuário em /auth/login.',
   desativado: 'Atenção: autenticação DESATIVADA — qualquer pessoa com acesso à rede entra como administrador.',
@@ -86,16 +98,30 @@ async function tratar(req, res) {
   if (await api(req, res, url)) return;
   if (req.method !== 'GET') { res.writeHead(405).end(); return; }
   // A página principal exige sessão; sem ela o navegador vai direto para o login.
-  if ((url.pathname === '/' || url.pathname === '/index.html') && !auth.usuarioDaRequisicao(req)) {
-    res.writeHead(302, { Location: '/auth/login', 'Cache-Control': 'no-store' }).end();
-    return;
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    const usuario = await auth.usuarioDaRequisicao(req);
+    if (!usuario || usuario.trocar_senha) {
+      res.writeHead(302, { Location: usuario ? '/auth/trocar-senha' : '/auth/login', 'Cache-Control': 'no-store' }).end();
+      return;
+    }
   }
   servirEstatico(url, res);
 }
 
+// Falha inesperada (ex.: banco fora do ar) responde 500 em vez de derrubar o processo.
+async function tratarComSeguranca(req, res) {
+  try {
+    await tratar(req, res);
+  } catch (erro) {
+    log(`Erro ao atender ${req.method} ${req.url}: ${erro.message}`);
+    if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Erro interno.');
+  }
+}
+
 const servidor = config.https
-  ? https.createServer({ pfx: fs.readFileSync(config.https.pfx), passphrase: config.https.senha }, tratar)
-  : http.createServer(tratar);
+  ? https.createServer({ pfx: fs.readFileSync(config.https.pfx), passphrase: config.https.senha }, tratarComSeguranca)
+  : http.createServer(tratarComSeguranca);
 
 servidor.on('error', (erro) => {
   log(erro.code === 'EADDRINUSE' ? `A porta ${config.porta} já está em uso por outro programa.` : `Erro do servidor: ${erro.message}`);
@@ -109,10 +135,10 @@ servidor.listen(config.porta, config.host, () => {
 
 // Encerramento limpo: fecha o banco para não deixar transações pendentes.
 for (const sinal of ['SIGINT', 'SIGTERM']) {
-  process.on(sinal, () => {
+  process.on(sinal, async () => {
     log('Encerrando…');
     servidor.close();
-    db.close();
+    await db.fechar().catch(() => {});
     process.exit(0);
   });
 }

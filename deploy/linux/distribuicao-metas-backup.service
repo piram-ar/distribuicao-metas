@@ -1,0 +1,18 @@
+# Cópia de segurança diária do banco (disparada por distribuicao-metas-backup.timer).
+# Gera /var/lib/distribuicao-metas/backups/metas-AAAAMMDD-HHMMSS.db e apaga as cópias com mais de 30 dias.
+[Unit]
+Description=Backup do banco da Distribuição de Metas
+
+[Service]
+Type=oneshot
+User=metas
+Group=metas
+EnvironmentFile=/etc/distribuicao-metas/metas.env
+WorkingDirectory=/opt/distribuicao-metas/current
+ExecStart=@NODE@ --disable-warning=ExperimentalWarning /opt/distribuicao-metas/current/src/backup.js /var/lib/distribuicao-metas/backups 30
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/distribuicao-metas

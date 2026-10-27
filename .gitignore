@@ -17,3 +17,6 @@ certificado/
 logs/
 
 node_modules/
+
+# Variáveis de ambiente locais (o modelo é .env.exemplo)
+.env

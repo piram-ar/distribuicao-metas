@@ -1,0 +1,43 @@
+# Serviço da Distribuição de Metas (instalado por instalar.sh em /etc/systemd/system/).
+# @NODE@ é substituído pelo caminho do Node.js na instalação.
+[Unit]
+Description=Distribuição de Metas (Node.js)
+Documentation=https://github.com/piram-ar/distribuicao-metas
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metas
+Group=metas
+EnvironmentFile=/etc/distribuicao-metas/metas.env
+WorkingDirectory=/opt/distribuicao-metas/current
+ExecStart=@NODE@ --disable-warning=ExperimentalWarning /opt/distribuicao-metas/current/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0027
+
+# Isolamento: a aplicação só escreve na pasta de dados; o resto do sistema fica somente leitura.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/distribuicao-metas
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

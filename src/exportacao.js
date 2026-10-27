@@ -3,7 +3,7 @@ import { ErroNegocio } from './erros.js';
 // Bases para análise no Power BI. Valores monetários saem em reais e quantidades em unidades
 // (o banco guarda ×100). Vigências: início inclusivo, fim exclusivo (vazio = vínculo vigente).
 // O realizado é atribuído ao grupo e ao gerente vigentes no último dia de cada mês.
-const FIM_DO_MES = "date(h.ano_mes || '-01', '+1 month', '-1 day')";
+// `sql` pode ser uma função do banco, para os trechos que mudam entre SQLite e MySQL.
 
 export const EXPORTACOES = {
   vinculos_carteira_grupo: {
@@ -34,7 +34,7 @@ export const EXPORTACOES = {
   realizado_grupo_mes: {
     titulo: 'Realizado mensal por grupo de carteira',
     descricao: 'Histórico importado por carteira, somado no grupo e no gerente vigentes em cada mês. Carteiras sem grupo no mês aparecem com o grupo vazio.',
-    sql: `SELECT h.ano_mes, f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, g.id AS id_grupo, g.nome AS grupo,
+    sql: (db, FIM_DO_MES = db.sql.fimDoMes('h.ano_mes')) => `SELECT h.ano_mes, f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, g.id AS id_grupo, g.nome AS grupo,
         ge.matricula AS matricula_gerente, ge.nome AS gerente, p.codigo AS codigo_produto, p.nome AS produto,
         SUM(h.valor_realizado) / 100.0 AS valor_realizado, SUM(h.quantidade_realizada) / 100.0 AS quantidade_realizada,
         COUNT(DISTINCT h.carteira_id) AS carteiras
@@ -45,7 +45,7 @@ export const EXPORTACOES = {
       LEFT JOIN segmentos s ON s.id = g.segmento_id
       LEFT JOIN vinculos_grupo_gerente vg ON vg.grupo_carteira_id = g.id AND vg.inicio <= ${FIM_DO_MES} AND (vg.fim IS NULL OR vg.fim > ${FIM_DO_MES})
       LEFT JOIN gerentes ge ON ge.id = vg.gerente_id
-      GROUP BY h.ano_mes, f.id, g.id, ge.id, p.id
+      GROUP BY h.ano_mes, f.id, g.id, s.id, ge.id, p.id
       ORDER BY h.ano_mes, f.codigo_filial, g.nome, p.codigo`,
   },
   metas_grupo_mes: {
@@ -69,12 +69,10 @@ export function listarExportacoes() {
   return Object.entries(EXPORTACOES).map(([tipo, e]) => ({ tipo, titulo: e.titulo, descricao: e.descricao, porCiclo: Boolean(e.porCiclo) }));
 }
 
-export function exportar(db, tipo, { ano = null } = {}) {
+export async function exportar(db, tipo, { ano = null } = {}) {
   const e = EXPORTACOES[tipo];
   if (!e) throw new ErroNegocio(404, `Exportação "${tipo}" desconhecida.`);
-  const consulta = db.prepare(e.sql);
-  const linhas = e.porCiclo ? consulta.all(Number(ano)) : consulta.all();
-  // columns() existe a partir do Node 22.16; antes disso, os nomes vêm da primeira linha.
-  const colunas = typeof consulta.columns === 'function' ? consulta.columns().map((c) => c.name) : Object.keys(linhas[0] ?? {});
+  const sql = typeof e.sql === 'function' ? e.sql(db) : e.sql;
+  const { colunas, linhas } = e.porCiclo ? await db.consultar(sql, Number(ano)) : await db.consultar(sql);
   return { tipo, titulo: e.titulo, colunas, linhas: linhas.map((l) => colunas.map((c) => l[c])) };
 }

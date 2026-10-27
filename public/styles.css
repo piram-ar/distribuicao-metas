@@ -444,6 +444,13 @@ body.pagina-acesso { display: grid; place-items: center; grid-template-columns: 
 .lista-usuarios { display: grid; gap: 8px; }
 .lista-usuarios .btn { display: grid; justify-items: start; justify-content: stretch; text-align: left; padding: 10px 14px; }
 .lista-usuarios small { color: var(--texto-2); font-weight: 400; }
+.usuario-sessao .acoes-usuario { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.usuario-sessao .acoes-usuario .btn { margin-top: 0; }
+.form-acesso { display: grid; gap: 12px; }
+.form-acesso .campo small { font-weight: 400; }
+.acoes-acesso { display: flex; gap: 8px; justify-content: flex-end; }
+.senha-temporaria code { display: block; font-family: var(--mono); font-size: 22px; letter-spacing: 1px; text-align: center; padding: 12px;
+  border: 1px dashed var(--borda); border-radius: 8px; background: var(--superficie-2); user-select: all; }
 
 .lista-filiais { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 14px; max-height: 220px; overflow: auto;
   padding: 10px; border: 1px solid var(--borda); border-radius: 8px; background: var(--superficie-2); }

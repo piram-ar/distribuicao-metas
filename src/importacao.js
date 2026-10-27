@@ -70,18 +70,18 @@ export function parseData(valor) {
   return `${ano}-${dois(mes)}-${dois(dia)}`;
 }
 
-function carregarReferencias(db) {
+async function carregarReferencias(db) {
   const porCodigo = (linhas, campo) => new Map(linhas.map((l) => [chave(l[campo]), l]));
   return {
-    filiais: porCodigo(db.prepare('SELECT * FROM filiais').all(), 'codigo_filial'),
-    segmentos: porCodigo(db.prepare('SELECT * FROM segmentos').all(), 'codigo'),
-    produtos: porCodigo(db.prepare('SELECT * FROM produtos').all(), 'codigo'),
-    carteiras: porCodigo(db.prepare(`SELECT c.*, f.codigo_filial, s.codigo AS segmento_codigo FROM carteiras c
-      JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id`).all(), 'codigo_carteira'),
-    ciclos: new Set(db.prepare('SELECT ano FROM ciclos').all().map((c) => c.ano)),
-    bloqueadas: new Map(db.prepare("SELECT ano_ciclo, filial_id, status FROM fluxo_filial WHERE status <> 'RASCUNHO'").all().map((h) => [`${h.ano_ciclo}|${h.filial_id}`, h.status])),
-    paresComGrupo: new Set(db.prepare(`SELECT DISTINCT g.filial_id, g.segmento_id FROM grupos_carteira g
-      JOIN carteiras c ON c.grupo_carteira_id = g.id WHERE g.status = 'ATIVO' AND c.status = 'ATIVO'`).all().map((p) => `${p.filial_id}|${p.segmento_id}`)),
+    filiais: porCodigo(await db.all('SELECT * FROM filiais'), 'codigo_filial'),
+    segmentos: porCodigo(await db.all('SELECT * FROM segmentos'), 'codigo'),
+    produtos: porCodigo(await db.all('SELECT * FROM produtos'), 'codigo'),
+    carteiras: porCodigo(await db.all(`SELECT c.*, f.codigo_filial, s.codigo AS segmento_codigo FROM carteiras c
+      JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id`), 'codigo_carteira'),
+    ciclos: new Set((await db.all('SELECT ano FROM ciclos')).map((c) => c.ano)),
+    bloqueadas: new Map((await db.all("SELECT ano_ciclo, filial_id, status FROM fluxo_filial WHERE status <> 'RASCUNHO'")).map((h) => [`${h.ano_ciclo}|${h.filial_id}`, h.status])),
+    paresComGrupo: new Set((await db.all(`SELECT DISTINCT g.filial_id, g.segmento_id FROM grupos_carteira g
+      JOIN carteiras c ON c.grupo_carteira_id = g.id WHERE g.status = 'ATIVO' AND c.status = 'ATIVO'`)).map((p) => `${p.filial_id}|${p.segmento_id}`)),
   };
 }
 
@@ -157,49 +157,55 @@ const VALIDADORES = {
   },
 };
 
+// INSERT de várias linhas por comando (lotes de 500): poucas idas ao banco mesmo com o MySQL em outro servidor.
+// `chaves`/`atualizar`: em chave única repetida, atualiza essas colunas (upsert).
+async function inserirEmLotes(db, tabela, colunas, valores, { chaves = null, atualizar = [] } = {}) {
+  const linha = `(${colunas.map(() => '?').join(', ')})`;
+  const sufixo = chaves ? ` ${db.sql.aoConflitar(chaves, atualizar)}` : '';
+  for (let i = 0; i < valores.length; i += 500) {
+    const lote = valores.slice(i, i + 500);
+    await db.run(`INSERT INTO ${tabela} (${colunas.join(', ')}) VALUES ${lote.map(() => linha).join(', ')}${sufixo}`, ...lote.flat());
+  }
+}
+
 const GRAVADORES = {
-  metas(db, registros) {
-    const criarCiclo = db.prepare('INSERT OR IGNORE INTO ciclos (ano, atualizado_em) VALUES (?, ?)');
-    for (const ano of new Set(registros.map((r) => r.ano))) criarCiclo.run(ano, new Date().toISOString());
-    const gravar = db.prepare(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (ano_ciclo, filial_id, segmento_id, produto_id)
-      DO UPDATE SET valor_meta_anual = excluded.valor_meta_anual, importado_em = excluded.importado_em`);
+  async metas(db, registros) {
+    for (const ano of new Set(registros.map((r) => r.ano))) {
+      await db.run(`${db.sql.inserirIgnorando} INTO ciclos (ano, atualizado_em) VALUES (?, ?)`, ano, new Date().toISOString());
+    }
     const quando = new Date().toISOString();
-    for (const r of registros) gravar.run(r.ano, r.filial_id, r.segmento_id, r.produto_id, r.valor, quando);
+    await inserirEmLotes(db, 'metas_matriz', ['ano_ciclo', 'filial_id', 'segmento_id', 'produto_id', 'valor_meta_anual', 'importado_em'],
+      registros.map((r) => [r.ano, r.filial_id, r.segmento_id, r.produto_id, r.valor, quando]),
+      { chaves: ['ano_ciclo', 'filial_id', 'segmento_id', 'produto_id'], atualizar: ['valor_meta_anual', 'importado_em'] });
   },
-  historico(db, registros) {
-    const gravar = db.prepare(`INSERT INTO historico_movimentacao (ano_mes, filial_id, carteira_id, produto_id, valor_realizado, quantidade_realizada)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (ano_mes, carteira_id, produto_id)
-      DO UPDATE SET filial_id = excluded.filial_id, valor_realizado = excluded.valor_realizado, quantidade_realizada = excluded.quantidade_realizada`);
-    for (const r of registros) gravar.run(r.ano_mes, r.filial_id, r.carteira_id, r.produto_id, r.valor, r.quantidade);
+  async historico(db, registros) {
+    await inserirEmLotes(db, 'historico_movimentacao', ['ano_mes', 'filial_id', 'carteira_id', 'produto_id', 'valor_realizado', 'quantidade_realizada'],
+      registros.map((r) => [r.ano_mes, r.filial_id, r.carteira_id, r.produto_id, r.valor, r.quantidade]),
+      { chaves: ['ano_mes', 'carteira_id', 'produto_id'], atualizar: ['filial_id', 'valor_realizado', 'quantidade_realizada'] });
   },
-  posicao(db, registros) {
-    const gravar = db.prepare(`INSERT INTO posicao_carteira (data_base, carteira_id, segmento_id, qtd_associados, volume_carteira_atual, indice_inadimplencia)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (data_base, carteira_id)
-      DO UPDATE SET segmento_id = excluded.segmento_id, qtd_associados = excluded.qtd_associados,
-        volume_carteira_atual = excluded.volume_carteira_atual, indice_inadimplencia = excluded.indice_inadimplencia`);
-    // A posição mais recente também atualiza o cadastro da carteira.
-    const sincronizar = db.prepare(`UPDATE carteiras SET qtd_associados_ativos = ? WHERE id = ?
-      AND NOT EXISTS (SELECT 1 FROM posicao_carteira WHERE carteira_id = ? AND data_base > ?)`);
-    for (const r of registros) {
-      gravar.run(r.data_base, r.carteira_id, r.segmento_id, r.qtd, r.volume, r.inadimplencia);
-      sincronizar.run(r.qtd, r.carteira_id, r.carteira_id, r.data_base);
+  async posicao(db, registros) {
+    await inserirEmLotes(db, 'posicao_carteira', ['data_base', 'carteira_id', 'segmento_id', 'qtd_associados', 'volume_carteira_atual', 'indice_inadimplencia'],
+      registros.map((r) => [r.data_base, r.carteira_id, r.segmento_id, r.qtd, r.volume, r.inadimplencia]),
+      { chaves: ['data_base', 'carteira_id'], atualizar: ['segmento_id', 'qtd_associados', 'volume_carteira_atual', 'indice_inadimplencia'] });
+    // A posição mais recente de cada carteira também atualiza o cadastro dela.
+    const carteiras = [...new Set(registros.map((r) => r.carteira_id))];
+    for (let i = 0; i < carteiras.length; i += 500) {
+      const lote = carteiras.slice(i, i + 500);
+      await db.run(`UPDATE carteiras SET qtd_associados_ativos = (SELECT p.qtd_associados FROM posicao_carteira p
+        WHERE p.carteira_id = carteiras.id ORDER BY p.data_base DESC LIMIT 1) WHERE id IN (${lote.map(() => '?').join(', ')})`, ...lote);
     }
   },
 };
 
 // Valida as linhas (já mapeadas para as colunas do layout) e, fora do modo
 // simulação, grava as válidas em uma transação e registra o log da carga.
-export function importar(db, tipo, linhas, { simular = true, arquivo = null, usuario = null } = {}) {
+export async function importar(db, tipo, linhas, { simular = true, arquivo = null, usuario = null } = {}) {
   const layout = LAYOUTS[tipo];
   if (!layout) throw new ErroNegocio(404, `Tipo de carga "${tipo}" desconhecido.`);
   if (!Array.isArray(linhas) || !linhas.length) throw new ErroNegocio(400, 'Nenhuma linha recebida.');
   if (linhas.length > 200000) throw new ErroNegocio(413, 'Arquivo muito grande (máximo de 200.000 linhas).');
 
-  const ref = carregarReferencias(db);
+  const ref = await carregarReferencias(db);
   const erros = [];
   const avisos = [];
   const validas = new Map();
@@ -220,12 +226,11 @@ export function importar(db, tipo, linhas, { simular = true, arquivo = null, usu
 
   let importadas = 0;
   if (!simular && validas.size) {
-    transacao(db, () => {
-      GRAVADORES[tipo](db, [...validas.values()]);
-      db.prepare(`INSERT INTO import_logs (tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, erros_json, avisos_json, usuario)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(tipo, arquivo, new Date().toISOString(), linhas.length, validas.size, linhasComErro,
-          JSON.stringify(erros.slice(0, 5000)), JSON.stringify(avisos.slice(0, 5000)), usuario);
+    await transacao(db, async () => {
+      await GRAVADORES[tipo](db, [...validas.values()]);
+      await db.run(`INSERT INTO import_logs (tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, erros_json, avisos_json, usuario)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, tipo, arquivo, new Date().toISOString(), linhas.length, validas.size, linhasComErro,
+      JSON.stringify(erros.slice(0, 5000)), JSON.stringify(avisos.slice(0, 5000)), usuario);
     });
     importadas = validas.size;
   }
@@ -237,13 +242,13 @@ export function importar(db, tipo, linhas, { simular = true, arquivo = null, usu
   };
 }
 
-export function listarLogs(db) {
-  return db.prepare(`SELECT id, tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, usuario
-    FROM import_logs ORDER BY id DESC LIMIT 100`).all();
+export async function listarLogs(db) {
+  return await db.all(`SELECT id, tipo, arquivo, criado_em, total_linhas, linhas_importadas, linhas_com_erro, usuario
+    FROM import_logs ORDER BY id DESC LIMIT 100`);
 }
 
-export function obterLog(db, id) {
-  const log = db.prepare('SELECT * FROM import_logs WHERE id = ?').get(id);
+export async function obterLog(db, id) {
+  const log = await db.get('SELECT * FROM import_logs WHERE id = ?', id);
   if (!log) throw new ErroNegocio(404, 'Log não encontrado.');
   return { ...log, erros: JSON.parse(log.erros_json), avisos: JSON.parse(log.avisos_json) };
 }

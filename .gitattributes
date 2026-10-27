@@ -1,3 +1,11 @@
 * text=auto
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+
+# Scripts e unidades do Linux sempre com fim de linha LF, mesmo em checkout no Windows.
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.conf text eol=lf
+deploy/linux/metas-admin text eol=lf
+deploy/linux/metas.env.exemplo text eol=lf

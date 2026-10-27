@@ -20,6 +20,8 @@ const ABAS = { usuarios: 'Usuários', perfis: 'Perfis e permissões', auditoria:
 
 export async function telaUsuarios(raiz, ctx) {
   const perfis = ctx.meta.perfis;
+  const { modo } = ctx.sessao;
+  const local = modo === 'local';
   const s = { aba: lerPreferencia('usu.aba', 'usuarios'), busca: '', usuarios: [], filiais: [], grds: [] };
   if (!ABAS[s.aba]) s.aba = 'usuarios';
 
@@ -27,9 +29,11 @@ export async function telaUsuarios(raiz, ctx) {
     <header class="tela-cab">
       <div>
         <h1>Usuários e acessos</h1>
-        <p class="sub">${ctx.sessao.modo === 'entra'
+        <p class="sub">${local
+          ? 'Login com usuário e senha: cada usuário cadastrado recebe uma senha temporária, que deve trocar no primeiro acesso. Aqui se define quem pode entrar, com qual perfil e em quais agências.'
+          : modo === 'entra'
           ? 'O login é feito pelo Microsoft Entra ID; aqui se define quem pode entrar, com qual perfil e em quais agências.'
-          : ctx.sessao.modo === 'simulado' ? 'Modo de desenvolvimento: o login é simulado. Em produção o login é feito pelo Microsoft Entra ID.'
+          : modo === 'simulado' ? 'Modo de desenvolvimento: o login é simulado. Em produção o login é feito pelo Microsoft Entra ID.'
             : 'Atenção: a autenticação está desativada nesta instalação — os perfis só valem com o Microsoft Entra ID configurado.'}</p>
       </div>
     </header>
@@ -63,7 +67,7 @@ export async function telaUsuarios(raiz, ctx) {
         <button class="btn btn-primario" id="usu-novo">Novo usuário</button>
       </div>
       <div class="tabela-wrap"><table class="tabela">
-        <thead><tr><th>Nome</th><th>Login (Entra ID)</th><th>Perfil</th><th>Agências</th><th>Status</th><th>Último acesso</th><th></th></tr></thead>
+        <thead><tr><th>Nome</th><th>Login${modo === 'entra' ? ' (Entra ID)' : ''}</th><th>Perfil</th><th>Agências</th><th>Status</th><th>Último acesso</th><th></th></tr></thead>
         <tbody></tbody>
       </table></div>`;
     const tbody = corpo.querySelector('tbody');
@@ -73,7 +77,8 @@ export async function telaUsuarios(raiz, ctx) {
         .some((t) => t.toLowerCase().includes(termo)));
       tbody.innerHTML = visiveis.length ? visiveis.map((u) => `<tr class="${u.status === 'INATIVO' ? 'inativo' : ''}">
         <td>${esc(u.nome)}${u.id === ctx.sessao.usuario.id ? ' <span class="selo">você</span>' : ''}</td>
-        <td>${esc(u.login)}${u.entra_oid || ctx.sessao.modo !== 'entra' ? '' : ' <span class="muted" title="O vínculo com a conta do Entra ID é feito no primeiro acesso.">(aguardando 1º acesso)</span>'}</td>
+        <td>${esc(u.login)}${local ? situacaoSenha(u)
+          : u.entra_oid || modo !== 'entra' ? '' : ' <span class="muted" title="O vínculo com a conta do Entra ID é feito no primeiro acesso.">(aguardando 1º acesso)</span>'}</td>
         <td>${esc(perfis[u.perfil].rotulo)}</td>
         <td>${['PLANEJADOR_AGENCIA', 'GRD'].includes(u.perfil)
           ? `${u.perfil === 'GRD' ? `<span class="muted">GRD ${esc(u.grd_nome ?? '?')}:</span> ` : ''}${esc(u.filiais_detalhe.map((f) => f.codigo_filial).join(', ')) || '<span class="txt-erro">nenhuma</span>'}`
@@ -82,6 +87,7 @@ export async function telaUsuarios(raiz, ctx) {
         <td>${esc(formatarDataHora(u.ultimo_acesso)) || '<span class="muted">nunca</span>'}</td>
         <td class="acoes-linha">
           <button class="btn btn-mini" data-acao="editar" data-id="${u.id}">Editar</button>
+          ${local ? `<button class="btn btn-mini" data-acao="senha" data-id="${u.id}" title="Gera uma senha temporária, desbloqueia a conta e encerra as sessões abertas">Nova senha</button>` : ''}
           <button class="btn btn-mini" data-acao="status" data-id="${u.id}">${u.status === 'ATIVO' ? 'Inativar' : 'Reativar'}</button>
           ${u.ultimo_acesso ? '' : `<button class="btn btn-mini btn-perigo-texto" data-acao="excluir" data-id="${u.id}">Excluir</button>`}
         </td></tr>`).join('')
@@ -96,6 +102,14 @@ export async function telaUsuarios(raiz, ctx) {
       const u = s.usuarios.find((x) => x.id === Number(b.dataset.id));
       try {
         if (b.dataset.acao === 'editar') abrirFormulario(u);
+        if (b.dataset.acao === 'senha') {
+          if (!(await confirmar(`Gerar uma nova senha temporária para ${u.nome}? A senha atual deixa de valer, a conta é desbloqueada e as sessões abertas são encerradas.`,
+            { titulo: 'Nova senha temporária', ok: 'Gerar senha' }))) return;
+          const r = await post(`/api/usuarios/${u.id}/senha`);
+          mostrarSenhaTemporaria(r, r.senha_temporaria_gerada);
+          if (u.id === ctx.sessao.usuario.id) return;
+          await carregarUsuarios();
+        }
         if (b.dataset.acao === 'status') {
           const inativar = u.status === 'ATIVO';
           if (inativar && !(await confirmar(`Inativar ${u.nome}? As sessões abertas serão encerradas e o acesso fica bloqueado.`, { titulo: 'Inativar usuário', ok: 'Inativar', perigo: true }))) return;
@@ -122,11 +136,14 @@ export async function telaUsuarios(raiz, ctx) {
       montar(caixa, fechar) {
         caixa.innerHTML = `<form class="form-modal" novalidate>
           <div class="grade-form">
-            <label class="campo campo-largo">Login no Microsoft Entra ID *
+            ${modo === 'entra' ? `<label class="campo campo-largo">Login no Microsoft Entra ID *
               <input name="login" type="email" value="${esc(u?.login ?? '')}" placeholder="nome.sobrenome@cooperativa.com.br" required autocomplete="off">
               <small class="muted">O mesmo usado para entrar no Microsoft 365 (UPN). No primeiro acesso a conta é vinculada pelo identificador do Entra ID.</small>
-            </label>
-            ${u?.entra_oid ? `<label class="check campo-largo"><input type="checkbox" name="desvincular">
+            </label>` : `<label class="campo campo-largo">Login *
+              <input name="login" value="${esc(u?.login ?? '')}" placeholder="nome.sobrenome" required autocomplete="off" autocapitalize="none" spellcheck="false">
+              <small class="muted">Letras, números, ponto, hífen ou sublinhado (ou um e-mail).${local && !u ? ' Ao cadastrar, o sistema gera uma senha temporária para você entregar à pessoa.' : ''}</small>
+            </label>`}
+            ${modo === 'entra' && u?.entra_oid ? `<label class="check campo-largo"><input type="checkbox" name="desvincular">
               Desfazer o vínculo com a conta do Entra ID (use se a conta foi recriada; o próximo acesso vincula de novo)</label>` : ''}
             <label class="campo campo-largo">Nome *<input name="nome" value="${esc(u?.nome ?? '')}" required></label>
             <label class="campo campo-largo">Perfil *<select name="perfil">${Object.entries(perfis).map(([k, p]) =>
@@ -170,10 +187,10 @@ export async function telaUsuarios(raiz, ctx) {
             desvincular: Boolean(form.elements.desvincular?.checked),
           };
           try {
-            if (u) await put(`/api/usuarios/${u.id}`, dados);
-            else await post('/api/usuarios', dados);
+            const salvo = u ? await put(`/api/usuarios/${u.id}`, dados) : await post('/api/usuarios', dados);
             fechar();
-            toast(u ? 'Usuário atualizado.' : 'Usuário cadastrado.', 'sucesso');
+            if (salvo.senha_temporaria_gerada) mostrarSenhaTemporaria(salvo, salvo.senha_temporaria_gerada);
+            else toast(u ? 'Usuário atualizado.' : 'Usuário cadastrado.', 'sucesso');
             if (u?.id === ctx.sessao.usuario.id) { location.reload(); return; }
             await carregarUsuarios();
           } catch (err) {
@@ -182,6 +199,39 @@ export async function telaUsuarios(raiz, ctx) {
             p.textContent = err.message;
           }
         });
+      },
+    });
+  }
+
+  function situacaoSenha(u) {
+    if (u.bloqueado_ate && Date.parse(u.bloqueado_ate) > Date.now()) {
+      return ` <span class="selo selo-erro" title="Bloqueado até ${esc(formatarDataHora(u.bloqueado_ate))} por tentativas inválidas">bloqueado</span>`;
+    }
+    if (!u.possui_senha) return ' <span class="selo" title="Use Nova senha para gerar a senha temporária">sem senha</span>';
+    if (u.senha_temporaria) return ' <span class="selo" title="Ainda não trocou a senha temporária">senha temporária</span>';
+    return '';
+  }
+
+  // A senha temporária só existe nesta resposta: o servidor guarda apenas o hash.
+  function mostrarSenhaTemporaria(u, senha) {
+    modal({
+      titulo: 'Senha temporária',
+      largura: 480,
+      montar(caixa, fechar) {
+        caixa.innerHTML = `<div class="form-modal">
+          <p>Entregue ao usuário <strong>${esc(u.nome)}</strong> (login <strong>${esc(u.login)}</strong>) por um canal seguro:</p>
+          <p class="senha-temporaria"><code>${esc(senha)}</code></p>
+          <p class="sub">Ela não será mostrada de novo. No primeiro acesso o sistema obriga a pessoa a definir uma senha pessoal.
+            Se ela for perdida, gere outra pelo botão <em>Nova senha</em>.</p>
+          <div class="modal-acoes"><button type="button" class="btn" data-copiar>Copiar</button>
+            <button type="button" class="btn btn-primario" data-fechar>Concluído</button></div>
+        </div>`;
+        caixa.querySelector('[data-copiar]').addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(senha); toast('Senha copiada.', 'sucesso'); } catch { toast('Não foi possível copiar: selecione e copie a senha.', 'erro'); }
+        });
+        const ok = caixa.querySelector('[data-fechar]');
+        ok.addEventListener('click', fechar);
+        ok.focus();
       },
     });
   }

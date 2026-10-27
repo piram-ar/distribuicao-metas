@@ -2,22 +2,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import http from 'node:http';
-import { abrirBanco } from '../src/db.js';
+import { bancoVazio } from './apoio.js';
 import { popularSeed, garantirUsuariosExemplo, ANO_CICLO_EXEMPLO as ANO } from '../src/seed.js';
 import * as acesso from '../src/acesso.js';
 import { criarApi } from '../src/api.js';
 import { criarAutenticacao } from '../src/auth.js';
 import { validarIdToken } from '../src/oidc.js';
 
-function novoBanco() {
-  const db = abrirBanco(':memory:');
-  popularSeed(db);
-  garantirUsuariosExemplo(db);
+async function novoBanco() {
+  const db = await bancoVazio();
+  await popularSeed(db);
+  await garantirUsuariosExemplo(db);
   return db;
 }
 
-const idFilial = (db, codigo) => db.prepare('SELECT id FROM filiais WHERE codigo_filial = ?').get(codigo).id;
-const usuario = (db, login) => acesso.obterUsuario(db, db.prepare('SELECT id FROM usuarios WHERE login = ?').get(login).id);
+const idFilial = async (db, codigo) => (await db.get('SELECT id FROM filiais WHERE codigo_filial = ?', codigo)).id;
+const usuario = async (db, login) => acesso.obterUsuario(db, (await db.get('SELECT id FROM usuarios WHERE login = ?', login)).id);
 
 test('matriz de perfis: master não distribui, agência envia, GRD valida', () => {
   const p = (perfil) => ({ perfil, filiais: [] });
@@ -38,27 +38,27 @@ test('matriz de perfis: master não distribui, agência envia, GRD valida', () =
   assert.throws(() => acesso.pode(p('ADMINISTRADOR'), 'inexistente'));
 });
 
-test('cadastro de usuários: login normalizado, filial obrigatória para agência e último administrador protegido', () => {
-  const db = novoBanco();
-  const u = acesso.criarUsuario(db, { login: ' Maria.Silva@Coop.com.br ', nome: 'Maria', perfil: 'PLANEJADOR_AGENCIA', filiais: [idFilial(db, '0102')] });
+test('cadastro de usuários: login normalizado, filial obrigatória para agência e último administrador protegido', async () => {
+  const db = await novoBanco();
+  const u = await acesso.criarUsuario(db, { login: ' Maria.Silva@Coop.com.br ', nome: 'Maria', perfil: 'PLANEJADOR_AGENCIA', filiais: [await idFilial(db, '0102')] });
   assert.equal(u.login, 'maria.silva@coop.com.br');
-  assert.deepEqual(u.filiais, [idFilial(db, '0102')]);
-  assert.throws(() => acesso.criarUsuario(db, { login: 'MARIA.SILVA@coop.com.br', nome: 'Outra', perfil: 'PLANEJADOR_MASTER' }), /Já existe/);
-  assert.throws(() => acesso.criarUsuario(db, { login: 'x@coop.com.br', nome: 'X', perfil: 'PLANEJADOR_AGENCIA', filiais: [] }), /ao menos uma agência/);
-  assert.throws(() => acesso.criarUsuario(db, { login: 'sem-arroba', nome: 'X', perfil: 'PLANEJADOR_MASTER' }), /formato/);
+  assert.deepEqual(u.filiais, [await idFilial(db, '0102')]);
+  await assert.rejects(() => acesso.criarUsuario(db, { login: 'MARIA.SILVA@coop.com.br', nome: 'Outra', perfil: 'PLANEJADOR_MASTER' }), /Já existe/);
+  await assert.rejects(() => acesso.criarUsuario(db, { login: 'x@coop.com.br', nome: 'X', perfil: 'PLANEJADOR_AGENCIA', filiais: [] }), /ao menos uma agência/);
+  await assert.rejects(() => acesso.criarUsuario(db, { login: 'com espaço', nome: 'X', perfil: 'PLANEJADOR_MASTER' }), /formato/);
   // Master não guarda filiais.
-  assert.deepEqual(acesso.atualizarUsuario(db, u.id, { perfil: 'PLANEJADOR_MASTER' }).filiais, []);
+  assert.deepEqual((await acesso.atualizarUsuario(db, u.id, { perfil: 'PLANEJADOR_MASTER' })).filiais, []);
 
-  const admin = usuario(db, 'admin@exemplo.coop');
-  assert.throws(() => acesso.alterarStatusUsuario(db, admin.id, 'INATIVO'), /administrador ativo/);
-  assert.throws(() => acesso.atualizarUsuario(db, admin.id, { perfil: 'PLANEJADOR_MASTER' }), /administrador ativo/);
-  acesso.criarUsuario(db, { login: 'ti@coop.com.br', nome: 'TI', perfil: 'ADMINISTRADOR' });
-  assert.equal(acesso.alterarStatusUsuario(db, admin.id, 'INATIVO').status, 'INATIVO');
+  const admin = await usuario(db, 'admin@exemplo.coop');
+  await assert.rejects(() => acesso.alterarStatusUsuario(db, admin.id, 'INATIVO'), /administrador ativo/);
+  await assert.rejects(() => acesso.atualizarUsuario(db, admin.id, { perfil: 'PLANEJADOR_MASTER' }), /administrador ativo/);
+  await acesso.criarUsuario(db, { login: 'ti@coop.com.br', nome: 'TI', perfil: 'ADMINISTRADOR' });
+  assert.equal((await acesso.alterarStatusUsuario(db, admin.id, 'INATIVO')).status, 'INATIVO');
 
   // Filiais recriadas pela recarga de exemplo: os vínculos dos usuários de exemplo são refeitos.
-  popularSeed(db);
-  garantirUsuariosExemplo(db);
-  assert.deepEqual(usuario(db, 'agencia.0101@exemplo.coop').filiais, [idFilial(db, '0101')]);
+  await popularSeed(db);
+  await garantirUsuariosExemplo(db);
+  assert.deepEqual((await usuario(db, 'agencia.0101@exemplo.coop')).filiais, [await idFilial(db, '0101')]);
 });
 
 // ---------------------------------------------------------------- id_token
@@ -130,7 +130,7 @@ async function subirServidor(db, opcoesAuth, cliente = null) {
 const cookieDe = (cookies, nome) => cookies.map((c) => c.split(';')[0]).find((c) => c.startsWith(`${nome}=`));
 
 async function entrarSimulado(srv, db, login) {
-  const id = db.prepare('SELECT id FROM usuarios WHERE login = ?').get(login).id;
+  const id = (await db.get('SELECT id FROM usuarios WHERE login = ?', login)).id;
   const resposta = await fetch(`${srv.base}/auth/simular`, {
     method: 'POST', redirect: 'manual',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `usuario_id=${id}`,
@@ -140,10 +140,10 @@ async function entrarSimulado(srv, db, login) {
 }
 
 test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência → GRD e bloqueios do master', async () => {
-  const db = novoBanco();
+  const db = await novoBanco();
   const srv = await subirServidor(db, { modo: 'simulado' });
   try {
-    const [f1, f2] = [idFilial(db, '0101'), idFilial(db, '0102')];
+    const [f1, f2] = [await idFilial(db, '0101'), await idFilial(db, '0102')];
     assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`)).status, 401);
     assert.equal((await srv.chamar('GET', '/api/saude')).status, 200);
 
@@ -192,10 +192,10 @@ test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência →
     assert.equal((await srv.chamar('GET', '/api/usuarios', { cookie: master })).status, 403);
 
     // Usuário inativado perde a sessão imediatamente.
-    acesso.alterarStatusUsuario(db, usuario(db, 'agencia.0101@exemplo.coop').id, 'INATIVO');
+    await acesso.alterarStatusUsuario(db, (await usuario(db, 'agencia.0101@exemplo.coop')).id, 'INATIVO');
     assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: agencia })).status, 401);
 
-    const acoes = db.prepare('SELECT acao FROM auditoria').all().map((a) => a.acao);
+    const acoes = (await db.all('SELECT acao FROM auditoria')).map((a) => a.acao);
     assert.ok(acoes.includes('LOGIN') && acoes.includes('ACESSO_NEGADO') && acoes.includes('POST /api/mesa/enviar') && acoes.includes('POST /api/mesa/validar'));
   } finally {
     await srv.fechar();
@@ -203,8 +203,8 @@ test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência →
 });
 
 test('login pelo Entra ID: vincula o oid no primeiro acesso, recusa usuário não cadastrado e state forjado', async () => {
-  const db = novoBanco();
-  acesso.criarUsuario(db, { login: 'maria@coop.com.br', nome: 'maria@coop.com.br', perfil: 'PLANEJADOR_MASTER' });
+  const db = await novoBanco();
+  await acesso.criarUsuario(db, { login: 'maria@coop.com.br', nome: 'maria@coop.com.br', perfil: 'PLANEJADOR_MASTER' });
   let proximas = {};
   const cliente = {
     async iniciar() {
@@ -232,7 +232,7 @@ test('login pelo Entra ID: vincula o oid no primeiro acesso, recusa usuário nã
     assert.equal(ok.status, 302);
     const sessao = cookieDe(ok.cookies, 'metas_sessao');
     assert.ok(ok.cookies.find((c) => c.startsWith('metas_sessao=')).includes('Secure'));
-    const maria = usuario(db, 'maria@coop.com.br');
+    const maria = await usuario(db, 'maria@coop.com.br');
     assert.equal(maria.entra_oid, 'oid-maria');
     assert.equal(maria.nome, 'Maria Silva');
     assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: sessao })).dados.usuario.perfil, 'PLANEJADOR_MASTER');
@@ -249,10 +249,10 @@ test('login pelo Entra ID: vincula o oid no primeiro acesso, recusa usuário nã
     // Conta recriada no Entra ID: o administrador desfaz o vínculo e o próximo acesso vincula o novo oid.
     proximas.c4 = { oid: 'oid-maria-nova', preferred_username: 'maria@coop.com.br' };
     assert.equal((await login('c4')).status, 403);
-    assert.equal(acesso.atualizarUsuario(db, maria.id, { desvincular: true }).entra_oid, null);
+    assert.equal((await acesso.atualizarUsuario(db, maria.id, { desvincular: true })).entra_oid, null);
     assert.equal((await login('c4')).status, 302);
-    assert.equal(usuario(db, 'maria@coop.com.br').entra_oid, 'oid-maria-nova');
-    const negados = db.prepare("SELECT usuario FROM auditoria WHERE acao = 'LOGIN_NEGADO'").all().map((a) => a.usuario);
+    assert.equal((await usuario(db, 'maria@coop.com.br')).entra_oid, 'oid-maria-nova');
+    const negados = (await db.all("SELECT usuario FROM auditoria WHERE acao = 'LOGIN_NEGADO'")).map((a) => a.usuario);
     assert.ok(negados.includes('joao@coop.com.br'));
   } finally {
     await srv.fechar();

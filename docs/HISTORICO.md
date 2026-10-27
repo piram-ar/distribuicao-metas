@@ -3,6 +3,79 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.4.0 — 27/10/2026 · MySQL em produção
+
+**Pedido:** usar MySQL em produção, num servidor separado já existente, com as credenciais em variáveis de
+ambiente; a aplicação deve criar as tabelas e as configurações iniciais sozinha. Em desenvolvimento, manter o
+SQLite. O servidor é MySQL 8.0.46 (Linux x86_64) e o DBA cria o schema vazio.
+
+Entregue:
+- Camada de banco com a mesma interface para SQLite e MySQL (`src/db.js`). Todo o acesso ao banco passou a ser
+  assíncrono, em todos os módulos e testes.
+- MySQL:
+  - variáveis `DB_CLIENT`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` ou `DB_PASSWORD_FILE`;
+  - TLS com `DB_SSL`, `DB_SSL_CA` e `DB_SSL_VERIFY` (`true`, `ca` ou `false`);
+  - pool com `DB_POOL_SIZE`;
+  - criação das tabelas na subida, com versão do esquema (`metas_esquema`) e bloqueio contra duas instâncias;
+  - mensagens claras para os erros de conexão, permissão e TLS.
+- `metas-admin importar-sqlite`: copia um banco SQLite (desenvolvimento ou instalação Windows) para o MySQL vazio,
+  preservando os ids, numa transação.
+- Cargas gravadas em lotes e geração da sugestão com consultas agrupadas (menos idas à rede).
+- Unicidade sem distinguir maiúsculas e limite de tamanho de texto conferidos pela aplicação, iguais nos dois
+  bancos.
+- Pacote com o driver embutido; instalador ciente do MySQL; guia `docs/MYSQL.md` para o DBA.
+- Testes: 34, rodando nos dois bancos (`npm test` e `npm run test:mysql`), validados num MySQL 8.0.46.
+
+Decisões:
+| Decisão | Motivo |
+|---|---|
+| Dependência `mysql2` (a primeira do projeto), embutida no pacote | Autorizada pelo usuário; o servidor continua sem `npm install` nem internet |
+| SQLite em desenvolvimento e testes; mesma suíte também no MySQL | Pedido do usuário; testes rápidos sem servidor e a garantia de que os dois se comportam igual |
+| Acesso assíncrono em vez de uma ponte síncrona para o MySQL | Uma ponte bloquearia o servidor a cada consulta; com o pool, as requisições não esperam umas às outras |
+| Datas e instantes como texto ISO também no MySQL | O código compara e ordena datas como texto; manter o formato evita diferenças entre os bancos |
+| O DBA cria só o schema e o usuário; a aplicação cria as tabelas | Pedido do usuário; o usuário da aplicação precisa só de permissões no próprio schema |
+| TLS conferindo a CA por padrão, com o nível `ca` para o certificado gerado pelo MySQL | O certificado autogerado do MySQL não traz o nome DNS; `ca` mantém a proteção sem exigir certificado novo do DBA |
+| Backup do MySQL fica com o DBA | É onde estão as ferramentas e a política de retenção; o backup local da aplicação é só para SQLite |
+
+## v1.3.0 — 27/10/2026 · Build de produção para Rocky Linux + Apache e login com senha
+
+**Pedido:**
+- gerar uma build para produção, com variáveis de ambiente que separem os ambientes e possam ser definidas no
+  servidor;
+- o servidor é um Rocky Linux 9.4 com Python 3.9.19 e Apache. Se o projeto usasse um Python mais novo, dar uma
+  solução com venv/uv;
+- guias de deploy;
+- autenticação, por ora, com usuários criados manualmente na plataforma, senha trocada no primeiro login e
+  armazenada de forma segura.
+
+Entregue:
+- Configuração por **variáveis de ambiente** (`APP_ENV`, `PUBLIC_URL`, `DB_PATH`, `AUTH_MODE`, `TRUST_PROXY`,
+  sessão, senha, bloqueio…), com padrões por ambiente e validação na subida; `.env` para desenvolvimento.
+- **Login local**:
+  - usuário e senha cadastrados na aplicação; o hash é scrypt com sal;
+  - senha temporária gerada pelo sistema, com troca obrigatória no primeiro acesso;
+  - regras para a nova senha;
+  - bloqueio por tentativas e limite por IP;
+  - "Nova senha" pelo administrador;
+  - "Alterar senha" pelo usuário;
+  - `metas-admin` para o primeiro administrador.
+- **`npm run build`**: pacote `-linux.tar.gz` com o instalador `instalar.sh` (idempotente, com versões em
+  `releases/` e volta rápida), serviço systemd endurecido, backup diário por timer, VirtualHost do Apache e,
+  opcionalmente, o Node.js embutido para servidor sem internet.
+- Guias: `docs/DEPLOY-LINUX.md`, `docs/APACHE.md` e `docs/VARIAVEIS-AMBIENTE.md`. Testes: de 28 para 31.
+
+Decisões:
+| Decisão | Motivo |
+|---|---|
+| Sem Python, venv ou uv | A aplicação é Node.js com SQLite embutido e sem dependências. O equivalente ao uv é o Node.js oficial em `/opt` (binário isolado, sem mexer no sistema). O Python 3.9 do servidor fica intocado. |
+| Node.js oficial em `/opt` em vez do AppStream | O Rocky 9.4 só tem os streams 18 e 20 do Node, sem `node:sqlite` |
+| Apache só como proxy reverso HTTPS, Node em `127.0.0.1` | TLS, certificado e regras de rede ficam com a TI no Apache; o Node não fica exposto |
+| O administrador não escolhe senhas; o sistema gera a temporária | Evita senhas fracas ou repetidas na entrega, e ninguém além do usuário conhece a senha definitiva |
+| scrypt (`node:crypto`) | Função lenta e com uso de memória, recomendada para senhas, já embutida no Node (zero dependências) |
+| Primeiro administrador pelo terminal (`metas-admin`) | Não há tela de autocadastro, e a senha inicial não passa por e-mail nem por variável de ambiente |
+| Tar montado pelo próprio script de build | O `tar.exe` do Windows grava arquivos 666/777, que no servidor ficariam graváveis por qualquer usuário |
+| `config.json` continua aceito | As instalações Windows existentes seguem funcionando sem mudança |
+
 ## v1.2.0 — 26/10/2026 · Distribuição por grupo de carteira, GRD e histórico de vínculos
 
 **Pedido:**

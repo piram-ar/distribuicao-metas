@@ -6,10 +6,11 @@ import * as mesa from './mesa.js';
 import { LAYOUTS, importar, listarLogs, obterLog } from './importacao.js';
 import { popularSeed } from './seed.js';
 import { parseDecimal } from '../shared/numeros.js';
-import { transacao } from './db.js';
+import { transacao, classificarErroSql } from './db.js';
 import * as acesso from './acesso.js';
 import { historicoVinculos, definirAgenciasDoGrd, lerVigencia } from './vinculos.js';
 import { listarExportacoes, exportar } from './exportacao.js';
+import { gerarHash, senhaTemporaria } from './senhas.js';
 
 const LIMITE_CORPO = 50 * 1024 * 1024;
 
@@ -66,6 +67,16 @@ function dadosCiclo(corpo, base = {}) {
   return ciclo;
 }
 
+// Restrição do banco não tratada pela regra de negócio (ex.: texto maior que a coluna no MySQL) → erro 4xx legível.
+function erroDeRestricao(erro) {
+  const c = classificarErroSql(erro);
+  if (!c) return null;
+  if (c.tipo === 'unico') return new ErroNegocio(409, 'Já existe um registro com os mesmos dados.');
+  if (c.tipo === 'referencia') return new ErroNegocio(409, 'Operação recusada: o registro tem vínculos com outros cadastros.');
+  if (c.tipo === 'tamanho') return new ErroNegocio(422, `Texto longo demais${c.coluna ? ` (${c.coluna})` : ''}.`);
+  return new ErroNegocio(422, 'Valor fora das regras permitidas.');
+}
+
 const VERSAO = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 // Campos do corpo registrados na auditoria (as linhas de importação e os itens da mesa ficam de fora).
@@ -80,20 +91,28 @@ function resumoParaAuditoria(corpo) {
 
 export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, aposRecarregarExemplo = null } = {}) {
   const rotas = [];
-  // `permissao`: null = qualquer usuário autenticado; `publica` dispensa login (só /api/saude).
-  const rota = (metodo, padrao, permissao, fn, { publica = false, auditar = metodo !== 'GET' } = {}) => {
+  // `permissao`: null = qualquer usuário autenticado; `publica` dispensa login (só /api/saude);
+  // `naTrocaDeSenha`: liberada também para quem ainda precisa trocar a senha temporária.
+  const rota = (metodo, padrao, permissao, fn, { publica = false, auditar = metodo !== 'GET', naTrocaDeSenha = false } = {}) => {
     const chaves = [];
     const regex = new RegExp('^' + padrao.replace(/:(\w+)/g, (_, k) => { chaves.push(k); return '([^/]+)'; }) + '$');
-    rotas.push({ metodo, padrao, regex, chaves, permissao, fn, publica, auditar });
+    rotas.push({ metodo, padrao, regex, chaves, permissao, fn, publica, auditar, naTrocaDeSenha });
   };
-  const filialDaDistribuicao = (id) => {
-    const d = db.prepare('SELECT filial_id FROM distribuicoes WHERE id = ?').get(id);
+  const loginLocal = auth?.modo === 'local';
+  // No login local, cada usuário criado (ou com a senha redefinida) recebe uma senha temporária, mostrada uma
+  // única vez ao administrador; o banco guarda só o hash e o usuário é obrigado a trocá-la no primeiro acesso.
+  const comSenhaTemporaria = async (fn) => {
+    const senha = senhaTemporaria();
+    return { ...(await fn(await gerarHash(senha))), senha_temporaria_gerada: senha };
+  };
+  const filialDaDistribuicao = async (id) => {
+    const d = await db.get('SELECT filial_id FROM distribuicoes WHERE id = ?', id);
     if (!d) throw new ErroNegocio(404, 'Distribuição não encontrada.');
     return d.filial_id;
   };
 
-  rota('GET', '/api/saude', null, () => {
-    db.prepare('SELECT 1').get();
+  rota('GET', '/api/saude', null, async () => {
+    await db.get('SELECT 1');
     return { ok: true, versao: VERSAO, node: process.versions.node };
   }, { publica: true });
 
@@ -104,19 +123,27 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     layouts: LAYOUTS,
     layoutsCadastro: Object.fromEntries(Object.keys(ENTIDADES).map((k) => [k, layoutCadastro(k)])),
     perfis: acesso.PERFIS,
-  }));
+  }), { naTrocaDeSenha: true });
 
   // ---- Sessão ----
   rota('GET', '/api/sessao', null, ({ usuario }) => ({
     modo: auth?.modo ?? 'desativado',
     usuario: { id: usuario.id, login: usuario.login, nome: usuario.nome, perfil: usuario.perfil, filiais: usuario.filiais, grd_id: usuario.grd_id ?? null },
     permissoes: acesso.PERMISSOES.filter((p) => acesso.pode(usuario, p)),
-  }));
-  rota('POST', '/api/sessao/sair', null, async ({ req, res }) => ({ redirecionar: auth ? await auth.sair(req, res) : '/' }), { auditar: false });
+    trocar_senha: Boolean(usuario.trocar_senha),
+  }), { naTrocaDeSenha: true });
+  rota('POST', '/api/sessao/sair', null, async ({ req, res }) => ({ redirecionar: auth ? await auth.sair(req, res) : '/' }),
+    { auditar: false, naTrocaDeSenha: true });
 
   // ---- Usuários e auditoria ----
   rota('GET', '/api/usuarios', 'usuarios', () => acesso.listarUsuarios(db));
-  rota('POST', '/api/usuarios', 'usuarios', ({ corpo }) => acesso.criarUsuario(db, corpo));
+  rota('POST', '/api/usuarios', 'usuarios', ({ corpo }) => (loginLocal
+    ? comSenhaTemporaria((senhaHash) => acesso.criarUsuario(db, corpo, { senhaHash }))
+    : acesso.criarUsuario(db, corpo)));
+  rota('POST', '/api/usuarios/:id/senha', 'usuarios', ({ p }) => {
+    if (!loginLocal) throw new ErroNegocio(409, 'As senhas só são definidas aqui com o login local (AUTH_MODE=local).');
+    return comSenhaTemporaria((senhaHash) => acesso.definirSenhaTemporaria(db, inteiro(p.id, 'id'), senhaHash));
+  });
   rota('PUT', '/api/usuarios/:id', 'usuarios', ({ p, corpo }) => acesso.atualizarUsuario(db, inteiro(p.id, 'id'), corpo));
   rota('PATCH', '/api/usuarios/:id/status', 'usuarios', ({ p, corpo }) => acesso.alterarStatusUsuario(db, inteiro(p.id, 'id'), corpo.status));
   rota('DELETE', '/api/usuarios/:id', 'usuarios', ({ p }) => acesso.excluirUsuario(db, inteiro(p.id, 'id')));
@@ -143,34 +170,33 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   rota('GET', '/api/exportacao/:tipo', 'exportacao', ({ p, q }) => exportar(db, p.tipo, { ano: q.ano }));
 
   // ---- Ciclos e parâmetros de governança ----
-  rota('GET', '/api/ciclos', null, () => db.prepare('SELECT * FROM ciclos ORDER BY ano DESC').all());
-  rota('POST', '/api/ciclos', 'parametros.editar', ({ corpo }) => {
+  rota('GET', '/api/ciclos', null, async () => await db.all('SELECT * FROM ciclos ORDER BY ano DESC'));
+  rota('POST', '/api/ciclos', 'parametros.editar', async ({ corpo }) => {
     const ano = inteiro(corpo.ano, 'ano');
     if (ano < 2000 || ano > 2100) throw new ErroNegocio(422, 'Ano inválido.');
-    if (db.prepare('SELECT 1 FROM ciclos WHERE ano = ?').get(ano)) throw new ErroNegocio(409, `O ciclo ${ano} já existe.`);
-    const base = corpo.copiar_de ? db.prepare('SELECT * FROM ciclos WHERE ano = ?').get(Number(corpo.copiar_de)) : {};
+    if (await db.get('SELECT 1 FROM ciclos WHERE ano = ?', ano)) throw new ErroNegocio(409, `O ciclo ${ano} já existe.`);
+    const base = corpo.copiar_de ? await db.get('SELECT * FROM ciclos WHERE ano = ?', Number(corpo.copiar_de)) : {};
     const c = dadosCiclo(corpo, base || {});
-    db.prepare(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(ano, c.percentual_max_variacao_gn_bp, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.curva_sazonalidade, c.meses_historico, new Date().toISOString());
+    await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`, ano, c.percentual_max_variacao_gn_bp, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.curva_sazonalidade, c.meses_historico, new Date().toISOString());
     return mesa.obterCiclo(db, ano);
   });
-  rota('PUT', '/api/ciclos/:ano', 'parametros.editar', ({ p, corpo }) => {
+  rota('PUT', '/api/ciclos/:ano', 'parametros.editar', async ({ p, corpo }) => {
     const ano = inteiro(p.ano, 'ano');
-    const atual = mesa.obterCiclo(db, ano);
+    const atual = await mesa.obterCiclo(db, ano);
     const c = dadosCiclo(corpo, atual);
-    db.prepare(`UPDATE ciclos SET percentual_max_variacao_gn_bp = ?, peso_historico_bp = ?, peso_tamanho_carteira_bp = ?,
-      curva_sazonalidade = ?, meses_historico = ?, atualizado_em = ? WHERE ano = ?`)
-      .run(c.percentual_max_variacao_gn_bp, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.curva_sazonalidade, c.meses_historico, new Date().toISOString(), ano);
+    await db.run(`UPDATE ciclos SET percentual_max_variacao_gn_bp = ?, peso_historico_bp = ?, peso_tamanho_carteira_bp = ?,
+      curva_sazonalidade = ?, meses_historico = ?, atualizado_em = ? WHERE ano = ?`, c.percentual_max_variacao_gn_bp, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.curva_sazonalidade, c.meses_historico, new Date().toISOString(), ano);
     return mesa.obterCiclo(db, ano);
   });
   rota('POST', '/api/ciclos/:ano/regerar', 'parametros.editar', ({ p }) => mesa.regerarCiclo(db, inteiro(p.ano, 'ano')));
 
   // ---- Metas da Matriz ----
-  rota('GET', '/api/metas', 'metas.ver', ({ q }) => {
+  rota('GET', '/api/metas', 'metas.ver', async ({ q }) => {
     const ano = inteiro(q.ano, 'ano');
     const filtroFilial = q.filial_id ? 'AND m.filial_id = ?' : '';
     const args = q.filial_id ? [ano, inteiro(q.filial_id, 'filial_id')] : [ano];
-    return db.prepare(`SELECT m.*, f.codigo_filial, f.nome AS filial_nome, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
+    return db.all(`SELECT m.*, f.codigo_filial, f.nome AS filial_nome, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
         p.codigo AS produto_codigo, p.nome AS produto_nome, p.unidade_medida, p.natureza_meta, p.familia_produto,
         COALESCE(ff.status, 'RASCUNHO') AS fluxo_status, d.id AS distribuicao_id,
         (SELECT SUM(dm.valor_ajustado) FROM distribuicao_itens di JOIN distribuicao_mensal dm ON dm.item_id = di.id
@@ -180,18 +206,17 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
       LEFT JOIN distribuicoes d ON d.ano_ciclo = m.ano_ciclo AND d.filial_id = m.filial_id AND d.segmento_id = m.segmento_id AND d.produto_id = m.produto_id
       LEFT JOIN fluxo_filial ff ON ff.ano_ciclo = m.ano_ciclo AND ff.filial_id = m.filial_id
       WHERE m.ano_ciclo = ? ${filtroFilial}
-      ORDER BY f.codigo_filial, s.nome, p.nome`).all(...args);
+      ORDER BY f.codigo_filial, s.nome, p.nome`, ...args);
   });
-  rota('DELETE', '/api/metas/:id', 'metas.editar', ({ p }) => {
-    const meta = db.prepare('SELECT * FROM metas_matriz WHERE id = ?').get(inteiro(p.id, 'id'));
+  rota('DELETE', '/api/metas/:id', 'metas.editar', async ({ p }) => {
+    const meta = await db.get('SELECT * FROM metas_matriz WHERE id = ?', inteiro(p.id, 'id'));
     if (!meta) throw new ErroNegocio(404, 'Meta não encontrada.');
-    if (mesa.fluxoDaFilial(db, meta.ano_ciclo, meta.filial_id).status !== 'RASCUNHO') {
+    if ((await mesa.fluxoDaFilial(db, meta.ano_ciclo, meta.filial_id)).status !== 'RASCUNHO') {
       throw new ErroNegocio(409, 'A distribuição desta agência foi enviada ou validada neste ciclo: a meta não pode ser excluída.');
     }
-    transacao(db, () => {
-      db.prepare('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?')
-        .run(meta.ano_ciclo, meta.filial_id, meta.segmento_id, meta.produto_id);
-      db.prepare('DELETE FROM metas_matriz WHERE id = ?').run(meta.id);
+    await transacao(db, async () => {
+      await db.run('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?', meta.ano_ciclo, meta.filial_id, meta.segmento_id, meta.produto_id);
+      await db.run('DELETE FROM metas_matriz WHERE id = ?', meta.id);
     });
     return { ok: true };
   });
@@ -212,9 +237,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     return args;
   };
   rota('GET', '/api/painel', 'painel.ver', ({ q, usuario }) => mesa.painel(db, inteiro(q.ano, 'ano'), acesso.filiaisPermitidas(usuario)));
-  rota('GET', '/api/mesa/filiais', 'mesa.ver', ({ usuario }) => {
+  rota('GET', '/api/mesa/filiais', 'mesa.ver', async ({ usuario }) => {
     const permitidas = acesso.filiaisPermitidas(usuario);
-    return db.prepare("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial").all()
+    return (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))
       .filter((f) => !permitidas || permitidas.has(f.id));
   });
   rota('GET', '/api/mesa/resumo', 'mesa.ver', ({ q, usuario }) => {
@@ -225,9 +250,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   rota('GET', '/api/mesa/distribuicao', 'mesa.ver', ({ q, usuario }) => mesa.carregarDistribuicao(db, ...parDaFilial(q, usuario)));
   rota('POST', '/api/mesa/distribuicao/regerar', 'mesa.editar', ({ corpo, usuario }) =>
     mesa.regerarDistribuicao(db, ...parDaFilial(corpo, usuario), { usuario }));
-  rota('PUT', '/api/mesa/distribuicao/:id', 'mesa.editar', ({ p, corpo, usuario }) => {
+  rota('PUT', '/api/mesa/distribuicao/:id', 'mesa.editar', async ({ p, corpo, usuario }) => {
     const id = inteiro(p.id, 'id');
-    acesso.exigirFilial(usuario, filialDaDistribuicao(id));
+    acesso.exigirFilial(usuario, await filialDaDistribuicao(id));
     return mesa.salvarDistribuicao(db, id, corpo.itens, { usuario });
   });
   // Fluxo: agência envia → GRD valida ou devolve → planejamento reabre se preciso.
@@ -242,10 +267,10 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   rota('POST', '/api/mesa/reabrir', 'mesa.reabrir', etapa(mesa.reabrirFilial));
 
   // ---- Administração ----
-  rota('POST', '/api/admin/recarregar-exemplo', 'admin.exemplo', () => {
+  rota('POST', '/api/admin/recarregar-exemplo', 'admin.exemplo', async () => {
     if (!permitirRecarregarExemplo) throw new ErroNegocio(403, 'A recarga de dados de exemplo está desativada nesta instalação.');
-    popularSeed(db);
-    aposRecarregarExemplo?.();
+    await popularSeed(db);
+    await aposRecarregarExemplo?.();
     return { ok: true };
   });
 
@@ -258,8 +283,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
       let usuario = null;
       try {
         if (!r.publica) {
-          usuario = auth ? auth.usuarioDaRequisicao(req) : { login: 'sem-autenticacao', perfil: 'ADMINISTRADOR', filiais: [] };
+          usuario = auth ? await auth.usuarioDaRequisicao(req) : { login: 'sem-autenticacao', perfil: 'ADMINISTRADOR', filiais: [] };
           if (!usuario) throw new ErroNegocio(401, 'Sessão expirada ou inexistente. Entre novamente.');
+          if (usuario.trocar_senha && !r.naTrocaDeSenha) throw new ErroNegocio(428, 'Defina a sua nova senha antes de continuar.');
           // Proteção contra CSRF: um formulário de outro site não consegue enviar este cabeçalho.
           if (req.method !== 'GET' && req.headers['x-metas-requisicao'] !== '1') throw new ErroNegocio(403, 'Requisição recusada (cabeçalho de origem ausente).');
           if (r.permissao) acesso.exigir(usuario, r.permissao);
@@ -269,19 +295,25 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
         const q = Object.fromEntries(url.searchParams);
         const resultado = (await r.fn({ p, q, corpo, usuario, req, res })) ?? { ok: true };
         if (r.auditar === true || (typeof r.auditar === 'function' && r.auditar(corpo))) {
-          acesso.auditar(db, {
+          await acesso.auditar(db, {
             usuario: usuario?.login, acao: `${r.metodo} ${r.padrao}`,
             detalhe: { ...p, ...resumoParaAuditoria(corpo) }, ip: auth?.ipDe(req) ?? req.socket.remoteAddress,
           });
         }
         enviarJson(res, 200, resultado);
-      } catch (e) {
-        if (e instanceof ErroNegocio) {
-          if (e.status === 403 && usuario) {
-            acesso.auditar(db, { usuario: usuario.login, acao: 'ACESSO_NEGADO', detalhe: `${req.method} ${url.pathname}`, ip: auth?.ipDe(req) ?? null });
-          }
-          enviarJson(res, e.status, { erro: e.message, detalhes: e.detalhes });
-        } else { console.error(e); enviarJson(res, 500, { erro: `Erro interno: ${e.message}` }); }
+      } catch (bruto) {
+        const e = erroDeRestricao(bruto) ?? bruto;
+        try {
+          if (e instanceof ErroNegocio) {
+            if (e.status === 403 && usuario) {
+              await acesso.auditar(db, { usuario: usuario.login, acao: 'ACESSO_NEGADO', detalhe: `${req.method} ${url.pathname}`, ip: auth?.ipDe(req) ?? null });
+            }
+            enviarJson(res, e.status, { erro: e.message, detalhes: e.detalhes });
+          } else { console.error(e); enviarJson(res, 500, { erro: `Erro interno: ${e.message}` }); }
+        } catch (falha) {
+          console.error(falha);
+          if (!res.headersSent) enviarJson(res, 500, { erro: 'Erro interno.' });
+        }
       }
       return true;
     }

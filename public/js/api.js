@@ -15,6 +15,11 @@ export async function api(metodo, caminho, corpo) {
     irParaLogin();
     throw new Error('Sessão expirada. Redirecionando para o login…');
   }
+  if (resposta.status === 428) {
+    // Senha temporária (redefinida pelo administrador): é preciso definir a senha pessoal antes de continuar.
+    location.href = '/auth/trocar-senha';
+    throw new Error('Defina a sua nova senha para continuar…');
+  }
   const dados = await resposta.json().catch(() => ({}));
   if (!resposta.ok) {
     const erro = new Error(dados.erro || `Erro HTTP ${resposta.status}`);

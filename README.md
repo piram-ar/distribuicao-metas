@@ -9,33 +9,66 @@ O gerente de negócios atua sobre grupos de carteira; a meta é distribuída e a
 
 ## Como executar
 
-Requer **Node.js 22.13+** (usa o SQLite embutido `node:sqlite`). Não há dependências npm.
+Requer **Node.js 22.13+**. Em desenvolvimento o banco é o SQLite embutido no Node (`node:sqlite`) e nada precisa
+ser instalado. A única dependência npm, o driver `mysql2`, só é carregada com `DB_CLIENT=mysql` (`npm ci` para
+tê-la).
 
 ```bash
 npm start          # http://localhost:3000 — na primeira execução carrega os dados de exemplo
-npm test           # testes do motor, regras de negócio, vínculos, fluxo e acesso
+npm test           # testes do motor, regras de negócio, vínculos, fluxo, acesso e login (SQLite em memória)
+npm run test:mysql # a mesma suíte num schema MySQL de teste (TEST_MYSQL_URL; ver test/apoio.js)
 npm run seed       # recria o banco com os dados de exemplo
 ```
 
 No Windows, se o PowerShell bloquear o `npm` ("a execução de scripts foi desabilitada"), use `npm.cmd start`
 ou dê um duplo clique em `iniciar-local.cmd`.
 
-O banco fica em `data/metas.db` (ou no caminho de `DB_PATH`); a porta pode ser trocada com `PORT`. Bancos de
-versões anteriores são convertidos automaticamente na primeira abertura (ver [INSTALACAO.md](INSTALACAO.md), 9.4).
+Em desenvolvimento o banco fica em `data/metas.db` (ou no caminho de `DB_PATH`); a porta pode ser trocada com
+`PORT`. Bancos SQLite de versões anteriores são convertidos automaticamente na primeira abertura (ver
+[INSTALACAO.md](INSTALACAO.md), 9.4).
 
-## Implantação em servidor
+## Ambientes e configuração
 
-`npm run empacotar` roda os testes e gera `dist/distribuicao-metas-<versão>.zip` (+ `.sha256`) com a
-aplicação, a biblioteca XLSX embutida e os scripts de instalação para Windows Server. O passo a passo, as
-dependências e a operação (serviço, backup, atualização, segurança) estão em [INSTALACAO.md](INSTALACAO.md).
-Os pacotes também ficam nas Releases do GitHub.
+A configuração vem de **variáveis de ambiente**. `APP_ENV` separa os ambientes:
 
-Sem `config.json`, a aplicação roda em modo de desenvolvimento: dados de exemplo, recarga permitida e login
-simulado, escutando só em `127.0.0.1`. O instalador cria um `config.json` de produção com banco vazio, recarga
-desativada e login pelo Microsoft Entra ID.
+- `development`, o padrão: banco em `data/`, dados de exemplo, recarga permitida e login simulado, só em
+  `127.0.0.1`. Para ajustar, copie `.env.exemplo` para `.env`; o `npm start` o carrega.
+- `production`: banco vazio, sem recarga de exemplo e login com usuário e senha. Exige `PUBLIC_URL` (HTTPS) e o
+  banco: **MySQL 8.0** (`DB_CLIENT=mysql` e `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`) ou SQLite (`DB_PATH`).
+
+Com MySQL, o DBA cria só o schema vazio e o usuário; a aplicação cria e atualiza as tabelas sozinha na subida
+([docs/MYSQL.md](docs/MYSQL.md)). Os dois bancos têm a mesma interface assíncrona (`src/db.js`), e a suíte de testes
+roda nos dois.
+
+Todas as variáveis estão em [docs/VARIAVEIS-AMBIENTE.md](docs/VARIAVEIS-AMBIENTE.md).
+
+## Implantação em produção (Rocky Linux + Apache)
+
+```bash
+npm run build      # roda os testes e gera dist/distribuicao-metas-<versão>-linux.tar.gz (+ .sha256)
+```
+
+O pacote traz:
+- a aplicação, já com o driver do MySQL;
+- o instalador (`deploy/instalar.sh`), o serviço systemd e o backup diário (SQLite);
+- o `metas-admin`, para usuários e cópia de banco pelo terminal;
+- o modelo de `metas.env` e o VirtualHost do Apache.
+
+A aplicação não usa Python: no servidor só é preciso o Node.js 22.13+, instalado em `/opt` sem mexer no sistema.
+Guias:
+
+- [docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md): passo a passo, atualização, volta de versão, backup e operação;
+- [docs/MYSQL.md](docs/MYSQL.md): preparação do MySQL pelo DBA, TLS, cópia de dados existentes e backup;
+- [docs/APACHE.md](docs/APACHE.md): proxy reverso HTTPS, certificado, SELinux e firewall;
+- [docs/VARIAVEIS-AMBIENTE.md](docs/VARIAVEIS-AMBIENTE.md): referência das variáveis.
+
+O pacote para Windows Server (`npm run empacotar`, com login pelo Entra ID) continua disponível; o guia dele é o
+[INSTALACAO.md](INSTALACAO.md). Os pacotes também ficam nas Releases do GitHub.
 
 ## Documentação
 
+- [docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md), [docs/MYSQL.md](docs/MYSQL.md), [docs/APACHE.md](docs/APACHE.md) e
+  [docs/VARIAVEIS-AMBIENTE.md](docs/VARIAVEIS-AMBIENTE.md): produção em Rocky Linux com Apache e MySQL.
 - [INSTALACAO.md](INSTALACAO.md): instalação e operação no Windows Server.
 - [docs/HISTORICO.md](docs/HISTORICO.md): versões e decisões tomadas.
 - [CLAUDE.md](CLAUDE.md): memória técnica do projeto (princípios, arquitetura e processo de versão).
@@ -45,14 +78,17 @@ desativada e login pelo Microsoft Entra ID.
 | Camada | Arquivos |
 |---|---|
 | Motor de cálculo (compartilhado servidor/navegador) | `shared/engine.js`, `shared/numeros.js` |
-| Banco (schema, FKs, índices, migrações) | `src/db.js` |
+| Banco: interface comum, SQLite e MySQL (esquemas, migrações, transações) | `src/db.js`, `src/db-sqlite.js`, `src/db-mysql.js` |
+| Cópia SQLite → MySQL | `src/copiar-sqlite-mysql.js` (comando `metas-admin importar-sqlite`) |
 | Cadastros genéricos com integridade referencial | `src/entidades.js`, `src/cadastros.js` |
 | Vínculos com vigência (carteira → grupo → gerente; agência → GRD) | `src/vinculos.js` |
 | Importação CSV/XLSX (validação, upsert, log) | `src/importacao.js` |
 | Sugestão por grupo, mesa, travas e fluxo de validação | `src/mesa.js` |
 | Exportação para o Power BI | `src/exportacao.js` |
 | Perfis, permissões, usuários e auditoria | `src/acesso.js` |
-| Login (Entra ID / simulado) e sessões | `src/auth.js`, `src/oidc.js` |
+| Login (usuário e senha / Entra ID / simulado) e sessões | `src/auth.js`, `src/senhas.js`, `src/oidc.js` |
+| Configuração por variáveis de ambiente | `src/config.js` |
+| Pacote e deploy Linux | `deploy/` |
 | API HTTP | `src/api.js`, `server.js` |
 | Interface (SPA sem build, tema claro/escuro) | `public/` |
 
@@ -145,8 +181,19 @@ Matriz do ciclo 2027. O botão "Recarregar dados de exemplo" no Painel restaura 
 
 ## Acesso e perfis
 
-O login é feito pelo **Microsoft Entra ID** (OpenID Connect, fluxo de código com PKCE). O perfil e o escopo de
-cada pessoa são definidos na tela **Usuários e acessos**:
+Em produção o login é feito com **usuário e senha cadastrados na aplicação** (`AUTH_MODE=local`):
+
+- ninguém se cadastra sozinho. O primeiro administrador é criado no servidor com `metas-admin criar-admin` (ou
+  `npm run usuarios -- criar-admin <login> <nome>`); os demais, pelo administrador em **Usuários e acessos**;
+- cada cadastro gera uma **senha temporária**, mostrada uma única vez ao administrador. No primeiro login o
+  sistema obriga a pessoa a definir uma senha pessoal (mínimo de 10 caracteres, letras e números, sem o login ou
+  o nome) antes de liberar qualquer tela;
+- o banco guarda só o hash **scrypt** com sal de cada senha. Erros seguidos bloqueiam a conta por um tempo, e o
+  botão **Nova senha** gera outra temporária, desbloqueia a conta e encerra as sessões abertas;
+- cada um troca a própria senha em **Alterar senha**, no menu lateral.
+
+O login pelo **Microsoft Entra ID** (OpenID Connect com PKCE, `AUTH_MODE=entra`) continua disponível. Em
+qualquer modo, o perfil e o escopo de cada pessoa são definidos na tela **Usuários e acessos**:
 
 | Perfil | Pode |
 |---|---|
@@ -156,9 +203,8 @@ cada pessoa são definidos na tela **Usuários e acessos**:
 | Planejador agência | Distribui as metas das agências vinculadas a ele e envia para a validação do GRD; não vê as demais |
 
 As permissões são verificadas pelo servidor em cada rota (`src/acesso.js`) e a etapa do fluxo restringe a
-edição (`src/mesa.js`). Login, tentativas negadas e toda alteração ficam na auditoria. Sem `config.json`
-(desenvolvimento), o login é **simulado**: a tela `/auth/login` lista os usuários de exemplo (um de cada perfil)
-e só funciona com o servidor escutando em `127.0.0.1`. Configuração do Entra ID e do HTTPS:
-[INSTALACAO.md](INSTALACAO.md), seções 4 e 6.
+edição (`src/mesa.js`). Login, tentativas negadas, bloqueios, trocas de senha e toda alteração ficam na auditoria. Em desenvolvimento, o
+login é **simulado**: a tela `/auth/login` lista os usuários de exemplo (um de cada perfil) e só funciona com o
+servidor escutando em `127.0.0.1`.
 
 A aparência (claro, escuro ou padrão do sistema) é escolhida no menu lateral e fica salva no navegador.
