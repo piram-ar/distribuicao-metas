@@ -29,6 +29,12 @@ Sem `config.json`, a aplicação roda em modo de desenvolvimento: dados de exemp
 simulado, escutando só em `127.0.0.1`. O instalador cria um `config.json` de produção com banco vazio, recarga
 desativada e login pelo Microsoft Entra ID.
 
+## Documentação
+
+- [INSTALACAO.md](INSTALACAO.md): instalação e operação no Windows Server.
+- [docs/HISTORICO.md](docs/HISTORICO.md): versões e decisões tomadas.
+- [CLAUDE.md](CLAUDE.md): memória técnica do projeto (princípios, arquitetura e processo de versão).
+
 ## Arquitetura
 
 | Camada | Arquivos |
