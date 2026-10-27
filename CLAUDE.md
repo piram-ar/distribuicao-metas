@@ -67,6 +67,9 @@ usuário (a SPA não recarrega só com mudança de hash).
   conferida em `exigirEdicao` (`src/mesa.js`); a interface só esconde o que o perfil não pode usar.
 - **Cores só por variáveis CSS** (`public/styles.css`): o tema escuro redefine os tokens em
   `:root[data-tema="escuro"]` e em `@media (prefers-color-scheme: dark)`. Cor fixa nova quebra o tema escuro.
+  O tema é controlado só por `public/js/tema.js` (script clássico no `<head>`, também nas páginas de login): aplica
+  a escolha salva (`metas.tema`) antes de desenhar e liga os interruptores `[data-alternar-tema]` e
+  `[data-tema-sistema]`.
 - **Identidade visual Sicredi** (desde a v1.5; manual em `public/marca/LEIA-ME.md`):
   - **Cores:** `--verde` (#3FA110, Verde Sicredi Digital) é a cor da marca, usada em barras, ícones, indicadores e
     foco. Textos e botões primários usam `--acento` (#146E37 no claro), porque branco sobre #3FA110 não tem

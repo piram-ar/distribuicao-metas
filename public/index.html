@@ -29,12 +29,11 @@
       <select id="ciclo"></select>
     </div>
     <div class="tema-seletor">
-      <label for="tema">Aparência</label>
-      <select id="tema">
-        <option value="sistema">Padrão do sistema</option>
-        <option value="claro">Claro</option>
-        <option value="escuro">Escuro</option>
-      </select>
+      <button type="button" class="alternar-tema" data-alternar-tema role="switch" aria-checked="false">
+        <span class="alternar-trilho" aria-hidden="true"><span class="alternar-botao"></span></span>
+        <span>Modo escuro</span>
+      </button>
+      <button type="button" class="tema-sistema" data-tema-sistema hidden>Seguir o padrão do sistema</button>
     </div>
     <div class="usuario-sessao" id="usuario"></div>
   </aside>

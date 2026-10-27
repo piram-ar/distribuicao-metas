@@ -3,6 +3,17 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.5.1 — 27/10/2026 · Interruptor de modo claro/escuro
+
+**Pedido:** uma forma de alternar entre o modo escuro e o claro.
+
+Entregue:
+- Interruptor **Modo escuro** no menu lateral e no canto das telas de login e de troca de senha. Ele alterna a
+  partir do tema que está na tela, guarda a escolha no navegador e vale também para as outras abas.
+- O link "Seguir o padrão do sistema" aparece quando há escolha manual e volta a acompanhar o sistema operacional.
+- O seletor de três opções (claro, escuro, sistema) saiu. A lógica ficou em `public/js/tema.js`, compartilhado
+  pelo sistema e pelas páginas de login.
+
 ## v1.5.0 — 27/10/2026 · Identidade visual Sicredi
 
 **Pedido:** aplicar no front-end a identidade visual do manual da Sicredi (ícones, fontes e cores), com Exo 2 em

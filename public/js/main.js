@@ -89,19 +89,6 @@ function montarUsuario() {
   document.querySelectorAll('#menu a').forEach((a) => { a.hidden = !ctx.pode(TELAS[a.dataset.tela][1]); });
 }
 
-// Aparência: claro, escuro ou o padrão do sistema operacional (tema.js aplica antes de desenhar).
-function montarTema() {
-  const seletor = document.getElementById('tema');
-  const atual = lerPreferencia('tema', 'sistema');
-  seletor.value = ['claro', 'escuro'].includes(atual) ? atual : 'sistema';
-  seletor.addEventListener('change', () => {
-    const tema = seletor.value;
-    if (tema === 'sistema') document.documentElement.removeAttribute('data-tema');
-    else document.documentElement.setAttribute('data-tema', tema);
-    gravarPreferencia('tema', tema);
-  });
-}
-
 window.addEventListener('hashchange', () => {
   if (ctx.guarda && !ctx.guarda()) {
     history.replaceState(null, '', hashAtual);
@@ -123,7 +110,6 @@ document.getElementById('ciclo').addEventListener('change', (e) => {
 });
 
 (async function iniciar() {
-  montarTema();
   try {
     [ctx.sessao, ctx.meta] = await Promise.all([get('/api/sessao'), get('/api/meta')]);
     if (ctx.sessao.trocar_senha) { location.href = '/auth/trocar-senha'; return; }
