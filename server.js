@@ -60,6 +60,10 @@ const TIPOS = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
   '.txt': 'text/plain; charset=utf-8',
+  '.png': 'image/png',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff2': 'font/woff2',
 };
 // /shared é servido ao navegador para que a Mesa use o mesmo motor de cálculo do servidor.
 const PASTAS = [['/shared/', path.join(raiz, 'shared')], ['/', path.join(raiz, 'public')]];
@@ -85,7 +89,8 @@ function servirEstatico(url, res) {
     }
     res.writeHead(200, {
       'Content-Type': TIPOS[path.extname(arquivo)] || 'application/octet-stream',
-      'Cache-Control': 'no-cache',
+      // Fontes e ícones da marca quase nunca mudam: ficam uma semana em cache. O resto é revalidado sempre.
+      'Cache-Control': url.pathname.startsWith('/marca/') ? 'public, max-age=604800' : 'no-cache',
     });
     res.end(conteudo);
   });

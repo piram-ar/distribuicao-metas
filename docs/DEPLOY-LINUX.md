@@ -91,23 +91,79 @@ Na máquina de desenvolvimento (Windows ou Linux), na pasta do projeto:
 npm run build
 ```
 
-O comando roda os testes e gera `dist/distribuicao-metas-<versão>-linux.tar.gz` e o `.sha256`. O pacote também
-fica nas Releases do GitHub; nesse caso, baixe direto no servidor:
+O comando roda os testes e gera `dist/distribuicao-metas-<versão>-linux.tar.gz` e o `.sha256`. Leve o pacote ao
+servidor por uma das formas abaixo.
+
+### 3.1 Baixar da Release no GitHub
+
+Com o repositório **público**, baixe direto:
 
 ```bash
-curl -fsSLO https://github.com/piram-ar/distribuicao-metas/releases/download/v1.4.0/distribuicao-metas-1.4.0-linux.tar.gz
-curl -fsSLO https://github.com/piram-ar/distribuicao-metas/releases/download/v1.4.0/distribuicao-metas-1.4.0-linux.tar.gz.sha256
+VERSAO=v1.5.0
+BASE=https://github.com/piram-ar/distribuicao-metas/releases/download/$VERSAO
+curl -fsSLO "$BASE/distribuicao-metas-${VERSAO#v}-linux.tar.gz"
+curl -fsSLO "$BASE/distribuicao-metas-${VERSAO#v}-linux.tar.gz.sha256"
 ```
 
-Ou copie da sua máquina: `scp dist/distribuicao-metas-1.4.0-linux.tar.gz* usuario@servidor:/tmp/`.
+Se o repositório estiver **privado** (o GitHub responde 404 ao download acima), o download exige um token de
+acesso, só de leitura e só deste repositório:
+
+**Criar o token** (uma vez, no navegador, logado na conta dona do repositório):
+
+1. GitHub → foto do perfil → **Settings** → **Developer settings** → **Personal access tokens** →
+   **Fine-grained tokens** → **Generate new token**.
+2. **Token name**: `servidor-metas`. **Expiration**: por exemplo, 90 dias (anote para renovar).
+3. **Repository access**: *Only select repositories* → `piram-ar/distribuicao-metas`.
+4. **Permissions** → *Repository permissions* → **Contents: Read-only**. Nada mais.
+5. **Generate token** e copie o valor (`github_pat_...`). Ele só aparece uma vez.
+
+**Guardar o token no servidor**, num arquivo só do root (o valor não fica no histórico do shell nem na lista de
+processos):
+
+```bash
+sudo install -m 600 /dev/null /root/github-metas.cabecalho
+sudo vi /root/github-metas.cabecalho
+```
+
+O arquivo deve ter uma única linha: `Authorization: Bearer github_pat_...`.
+
+**Baixar uma versão** (troque `VERSAO`):
+
+```bash
+VERSAO=v1.5.0
+REPO=piram-ar/distribuicao-metas
+cd /tmp
+sudo curl -fsSL -H @/root/github-metas.cabecalho -H "Accept: application/vnd.github+json" \
+  "https://api.github.com/repos/$REPO/releases/tags/$VERSAO" -o release.json
+for ARQ in "distribuicao-metas-${VERSAO#v}-linux.tar.gz" "distribuicao-metas-${VERSAO#v}-linux.tar.gz.sha256"; do
+  URL=$(python3 -c "import json,sys; print(next(a['url'] for a in json.load(open('release.json'))['assets'] if a['name']==sys.argv[1]))" "$ARQ")
+  sudo curl -fsSL -H @/root/github-metas.cabecalho -H "Accept: application/octet-stream" -o "$ARQ" "$URL"
+done
+sudo rm -f release.json
+```
+
+O `python3` usado aqui é o do próprio Rocky, só para ler a resposta JSON da API. Erro **404** significa token sem
+acesso a este repositório ou versão inexistente; erro **401**, token expirado ou digitado errado.
+
+**Código-fonte** (se precisar dele no servidor): `git clone https://github.com/piram-ar/distribuicao-metas.git`.
+O git pede usuário (`piram-ar`) e senha: cole o token como senha.
+
+Quando o token expirar, gere outro (mesmos passos) e troque a linha do arquivo. Se ele vazar, apague-o em
+**Fine-grained tokens** → **Delete**.
+
+### 3.2 Copiar da sua máquina
+
+`scp dist/distribuicao-metas-1.5.0-linux.tar.gz* usuario@servidor:/tmp/`.
+
+### 3.3 Conferir e extrair
 
 No servidor, confira e extraia:
 
 ```bash
 cd /tmp
-sha256sum -c distribuicao-metas-1.4.0-linux.tar.gz.sha256     # deve mostrar: OK
-tar -xzf distribuicao-metas-1.4.0-linux.tar.gz --no-same-owner
-cd distribuicao-metas-1.4.0
+sha256sum -c distribuicao-metas-1.5.0-linux.tar.gz.sha256     # deve mostrar: OK
+tar -xzf distribuicao-metas-1.5.0-linux.tar.gz --no-same-owner
+cd distribuicao-metas-1.5.0
 ```
 
 ## 4. Instalar

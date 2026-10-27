@@ -3,6 +3,32 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.5.0 — 27/10/2026 · Identidade visual Sicredi
+
+**Pedido:** aplicar no front-end a identidade visual do manual da Sicredi (ícones, fontes e cores), com Exo 2 em
+títulos e subtítulos, Nunito em textos corridos, listas e tabelas, Calibri em scripts, comandos e conteúdos técnicos
+e Monitor Con Pro em rodapé, textos de classificação e textos legais.
+
+Entregue:
+- Paleta do manual nos temas claro e escuro: Verde Sicredi Digital como cor da marca, verde escuro para textos e
+  botões, neutros e fundos de produtos digitais.
+- As quatro famílias tipográficas, servidas pela própria aplicação (funciona sem internet). A Calibri usa a
+  instalada no computador quando existir.
+- Ícones do manual no menu, nos indicadores do Painel, nas mensagens e nos estados vazios; o ícone de metas é a
+  marca da lateral e o favicon.
+- Rodapé com a classificação da informação ("Uso interno") e a versão; tela de login com a faixa verde na
+  inclinação de 8° da marca e aviso legal.
+- Os arquivos da marca foram para o git e para a Release. O repositório ficou privado por algumas horas e voltou a
+  público a pedido do usuário; o guia de deploy explica o download com token para quando ele for privado.
+
+Decisões:
+| Decisão | Motivo |
+|---|---|
+| Arquivos da marca no git e na Release, com o repositório público | Decisão explícita do usuário, ciente de que Calibri e Monitor Con Pro são licenciadas e de que os ícones são material de marca Sicredi |
+| Botões e textos em verde escuro; Verde Sicredi em elementos gráficos | Branco sobre #3FA110 tem contraste de cerca de 3:1, abaixo do mínimo de legibilidade (4,5:1) para texto comum |
+| Ícones PNG como máscara CSS | Os PNG de 24px do manual (100×100) ficam nítidos e herdam a cor do texto, inclusive no tema escuro, sem duplicar arquivos |
+| Logotipo não incluído | O manual não traz o arquivo e proíbe redesenhar a marca |
+
 ## v1.4.0 — 27/10/2026 · MySQL em produção
 
 **Pedido:** usar MySQL em produção, num servidor separado já existente, com as credenciais em variáveis de

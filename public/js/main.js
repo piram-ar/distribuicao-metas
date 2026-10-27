@@ -128,6 +128,7 @@ document.getElementById('ciclo').addEventListener('change', (e) => {
     [ctx.sessao, ctx.meta] = await Promise.all([get('/api/sessao'), get('/api/meta')]);
     if (ctx.sessao.trocar_senha) { location.href = '/auth/trocar-senha'; return; }
     montarUsuario();
+    document.getElementById('versao').textContent = `Distribuição de Metas · versão ${ctx.meta.versao}`;
     await ctx.recarregarCiclos();
   } catch (e) {
     erroToast(e);

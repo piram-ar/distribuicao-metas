@@ -37,10 +37,10 @@ export async function telaPainel(raiz, ctx) {
       ${ctx.meta.recursos?.recarregarExemplo && ctx.pode('admin.exemplo') ? '<button class="btn" id="p-exemplo" title="Apaga todos os dados e recarrega a cooperativa de exemplo">Recarregar dados de exemplo</button>' : ''}
     </header>
     <section class="kpis">
-      <div class="kpi"><span>Agências validadas</span><strong>${validadas} / ${filiais.length}</strong></div>
-      <div class="kpi ${enviadas ? 'alerta' : ''}"><span>Aguardando validação do GRD</span><strong>${enviadas}</strong></div>
-      <div class="kpi"><span>Combinações fechadas</span><strong>${fechados} / ${pares}</strong></div>
-      <div class="kpi"><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong></div>
+      <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas</span><strong>${validadas} / ${filiais.length}</strong></div>
+      <div class="kpi ${enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${enviadas}</strong></div>
+      <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas</span><strong>${fechados} / ${pares}</strong></div>
+      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong></div>
     </section>
     <section class="cartoes-filiais">
       ${filiais.length ? filiais.map((f) => {

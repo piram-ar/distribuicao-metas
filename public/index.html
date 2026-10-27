@@ -4,25 +4,25 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Distribuição de Metas</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f6b5c'/><path d='M8 22h4v-6H8zm6 0h4V10h-4zm6 0h4v-9h-4z' fill='white'/></svg>">
+  <link rel="icon" type="image/png" href="/marca/icones/marca.png">
   <script src="/js/tema.js"></script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <aside class="lateral">
     <div class="marca">
-      <span class="marca-icone" aria-hidden="true">▤</span>
+      <span class="marca-icone" aria-hidden="true"><span class="icone i-marca"></span></span>
       <div><strong>Metas</strong><small>Desdobramento e distribuição</small></div>
     </div>
     <nav id="menu">
-      <a href="#/painel" data-tela="painel">Painel do ciclo</a>
-      <a href="#/mesa" data-tela="mesa">Mesa de distribuição</a>
-      <a href="#/metas" data-tela="metas">Metas da Matriz</a>
-      <a href="#/parametros" data-tela="parametros">Parâmetros do ciclo</a>
-      <a href="#/importacao" data-tela="importacao">Importação de dados</a>
-      <a href="#/cadastros" data-tela="cadastros">Cadastros</a>
-      <a href="#/exportacao" data-tela="exportacao">Exportar para Power BI</a>
-      <a href="#/usuarios" data-tela="usuarios">Usuários e acessos</a>
+      <a href="#/painel" data-tela="painel"><span class="icone i-painel" aria-hidden="true"></span>Painel do ciclo</a>
+      <a href="#/mesa" data-tela="mesa"><span class="icone i-mesa" aria-hidden="true"></span>Mesa de distribuição</a>
+      <a href="#/metas" data-tela="metas"><span class="icone i-metas" aria-hidden="true"></span>Metas da Matriz</a>
+      <a href="#/parametros" data-tela="parametros"><span class="icone i-parametros" aria-hidden="true"></span>Parâmetros do ciclo</a>
+      <a href="#/importacao" data-tela="importacao"><span class="icone i-importacao" aria-hidden="true"></span>Importação de dados</a>
+      <a href="#/cadastros" data-tela="cadastros"><span class="icone i-cadastros" aria-hidden="true"></span>Cadastros</a>
+      <a href="#/exportacao" data-tela="exportacao"><span class="icone i-exportacao" aria-hidden="true"></span>Exportar para Power BI</a>
+      <a href="#/usuarios" data-tela="usuarios"><span class="icone i-usuarios" aria-hidden="true"></span>Usuários e acessos</a>
     </nav>
     <div class="ciclo-seletor">
       <label for="ciclo">Ciclo de metas</label>
@@ -38,7 +38,13 @@
     </div>
     <div class="usuario-sessao" id="usuario"></div>
   </aside>
-  <main id="conteudo" class="conteudo" tabindex="-1"></main>
+  <div class="area">
+    <main id="conteudo" class="conteudo" tabindex="-1"></main>
+    <footer class="rodape">
+      <span><span class="classificacao">Uso interno</span> · Informação restrita à cooperativa; não compartilhe fora dela.</span>
+      <span id="versao">Distribuição de Metas</span>
+    </footer>
+  </div>
   <script type="module" src="/js/main.js"></script>
 </body>
 </html>

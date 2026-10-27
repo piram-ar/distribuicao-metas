@@ -67,6 +67,15 @@ usuário (a SPA não recarrega só com mudança de hash).
   conferida em `exigirEdicao` (`src/mesa.js`); a interface só esconde o que o perfil não pode usar.
 - **Cores só por variáveis CSS** (`public/styles.css`): o tema escuro redefine os tokens em
   `:root[data-tema="escuro"]` e em `@media (prefers-color-scheme: dark)`. Cor fixa nova quebra o tema escuro.
+- **Identidade visual Sicredi** (desde a v1.5; manual em `public/marca/LEIA-ME.md`):
+  - **Cores:** `--verde` (#3FA110, Verde Sicredi Digital) é a cor da marca, usada em barras, ícones, indicadores e
+    foco. Textos e botões primários usam `--acento` (#146E37 no claro), porque branco sobre #3FA110 não tem
+    contraste suficiente. Os neutros e os fundos vêm das "cores de produtos digitais" do manual.
+  - **Tipografia:** Exo 2 em títulos (o h1 em itálico) e subtítulos (`--fonte-titulo`); Nunito no texto, nas
+    tabelas e nos formulários (`--fonte`); Calibri no conteúdo técnico (`--mono`); Monitor Con Pro no rodapé, na
+    classificação ("Uso interno"), nos selos e nos textos legais (`--fonte-legal`).
+  - **Ícones:** só os do manual, como máscara (`.icone .i-<nome>`). Não usar emoji nem ícones de outras
+    bibliotecas, e não redesenhar o logotipo.
 
 ## Arquitetura
 
@@ -218,8 +227,15 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ## Publicação e versões
 
-- Repositório público: <https://github.com/piram-ar/distribuicao-metas>. Commits com o e-mail noreply do
-  GitHub; não coloque e-mails pessoais, caminhos locais, dados reais da cooperativa nem segredos no repositório.
+- Repositório **público** (<https://github.com/piram-ar/distribuicao-metas>), a pedido do usuário, até ele
+  sinalizar para torná-lo privado; ficou privado por algumas horas em 27/10/2026.
+- Desde a v1.5.0 o repositório e as Releases incluem `public/marca/`: fontes licenciadas (Calibri, Monitor Con Pro)
+  e ícones da Sicredi. A publicação foi decisão explícita do usuário, ciente do risco de licença e de uso da marca.
+- Commits com o e-mail noreply do GitHub; não coloque e-mails pessoais, caminhos locais, dados reais da
+  cooperativa nem segredos no repositório.
+- Se voltar a privado, o download no servidor usa um token fine-grained só de leitura (Contents: Read-only, só este
+  repositório), guardado em `/root/github-metas.cabecalho` e usado com `curl -H @arquivo` na API de Releases
+  (docs/DEPLOY-LINUX.md, 3.1).
 - Fluxo de versão: atualizar `version` no `package.json` → atualizar `INSTALACAO.md`/README e
   `docs/HISTORICO.md` → `npm.cmd run empacotar` → commit → tag e Release `v<versão>` com o `.zip` e o `.sha256`
   (o pacote não vai para o Git; `dist/` está no `.gitignore`). Commit, push e Release só com o pedido do usuário.

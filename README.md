@@ -207,4 +207,6 @@ edição (`src/mesa.js`). Login, tentativas negadas, bloqueios, trocas de senha 
 login é **simulado**: a tela `/auth/login` lista os usuários de exemplo (um de cada perfil) e só funciona com o
 servidor escutando em `127.0.0.1`.
 
-A aparência (claro, escuro ou padrão do sistema) é escolhida no menu lateral e fica salva no navegador.
+A aparência (claro, escuro ou padrão do sistema) é escolhida no menu lateral e fica salva no navegador. A
+interface segue a identidade visual da Sicredi: cores, tipografia (Exo 2, Nunito, Calibri e Monitor Con Pro) e
+ícones do manual, com os arquivos em `public/marca/`, de uso interno (ver o `LEIA-ME.md` da pasta).
