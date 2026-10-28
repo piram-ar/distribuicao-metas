@@ -3,6 +3,7 @@ import { aleatorio, criarClienteEntra, ErroOidc } from './oidc.js';
 import { auditar, obterUsuario, PERFIS } from './acesso.js';
 import { gerarHash, verificarSenha, validarNovaSenha } from './senhas.js';
 import { ErroNegocio } from './erros.js';
+import { caminhoBase } from './config.js';
 
 // Autenticação e sessões. Modos (AUTH_MODE / config.auth.modo):
 //   local      – usuário e senha cadastrados na aplicação; senha temporária trocada no primeiro login (produção);
@@ -17,11 +18,16 @@ const USUARIO_ANONIMO = Object.freeze({ id: 0, login: 'sem-autenticacao', nome: 
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Com o mesmo nome em caminhos diferentes (ex.: um cookie antigo com Path=/ e o da subpasta /metas/), o navegador
+// envia primeiro o de caminho mais específico (RFC 6265, 5.4): vale a primeira ocorrência.
 export function lerCookies(req) {
   const cookies = {};
   for (const parte of String(req.headers.cookie || '').split(';')) {
     const i = parte.indexOf('=');
-    if (i > 0) cookies[parte.slice(0, i).trim()] = decodeURIComponent(parte.slice(i + 1).trim());
+    const nome = parte.slice(0, i).trim();
+    if (i > 0 && !Object.hasOwn(cookies, nome)) {
+      try { cookies[nome] = decodeURIComponent(parte.slice(i + 1).trim()); } catch { /* valor malformado: ignorado */ }
+    }
   }
   return cookies;
 }
@@ -41,10 +47,10 @@ function lerFormulario(req) {
   });
 }
 
-function pagina(res, status, titulo, corpo) {
+function paginaBase(res, status, titulo, corpo, base) {
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(titulo)} · Distribuição de Metas</title><link rel="icon" type="image/png" href="/marca/icones/marca.png"><script src="/js/tema.js"></script><link rel="stylesheet" href="/styles.css"></head>
+<title>${esc(titulo)} · Distribuição de Metas</title><link rel="icon" type="image/png" href="${base}/marca/icones/marca.png"><script src="${base}/js/tema.js"></script><link rel="stylesheet" href="${base}/styles.css"></head>
 <body class="pagina-acesso">
 <button type="button" class="alternar-tema alternar-tema-acesso" data-alternar-tema role="switch" aria-checked="false"><span class="alternar-trilho" aria-hidden="true"><span class="alternar-botao"></span></span><span>Modo escuro</span></button>
 <main class="cartao acesso"><div class="marca"><span class="marca-icone" aria-hidden="true"><span class="icone i-marca"></span></span>
@@ -60,6 +66,11 @@ function redirecionar(res, destino, cabecalhos = {}) {
 export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = false, log = console.log } = {}) {
   const { modo, urlPublica = null, sessaoHoras = 10, inatividadeMinutos = 120, senhaMinimo = 10, maxFalhas = 5, bloqueioMinutos = 15 } = opcoes;
   const seguro = Boolean(urlPublica?.startsWith('https:'));
+  // Na subpasta (PUBLIC_URL https://.../metas), links, redirecionamentos e cookies levam o prefixo; os cookies ficam
+  // restritos a ele e não chegam aos outros sistemas publicados no mesmo nome.
+  const base = caminhoBase(urlPublica);
+  const em = (caminho) => base + caminho;
+  const pagina = (res, status, titulo, corpo) => paginaBase(res, status, titulo, corpo, base);
   const entra = modo === 'entra' ? (cliente ?? criarClienteEntra(opcoes)) : null;
   const tentativas = new Map(); // state → { tentativa, expira }
 
@@ -74,7 +85,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     await db.run('INSERT INTO sessoes (token_hash, usuario_id, criada_em, ultimo_uso, expira_em, ip) VALUES (?, ?, ?, ?, ?, ?)', hash(token), usuario.id, agora.toISOString(), agora.toISOString(), new Date(+agora + sessaoHoras * 3600000).toISOString(), ipDe(req));
     await db.run('UPDATE usuarios SET ultimo_acesso = ? WHERE id = ?', agora.toISOString(), usuario.id);
     await auditar(db, { usuario: usuario.login, acao: 'LOGIN', detalhe: { modo, perfil: usuario.perfil }, ip: ipDe(req) });
-    return cookie(COOKIE_SESSAO, token, { seguro });
+    return cookie(COOKIE_SESSAO, token, { seguro, caminho: em('/') });
   }
 
   // Usuário da sessão (com perfil e filiais lidos do banco a cada requisição) ou null.
@@ -127,7 +138,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     await auditar(db, { usuario: identificacao || null, acao: 'LOGIN_NEGADO', detalhe: mensagem, ip: ipDe(req) });
     pagina(res, 403, 'Acesso não autorizado', `<h1>Acesso não autorizado</h1><p>${esc(mensagem)}</p>
       <p class="sub">Solicite o cadastro ao administrador da Distribuição de Metas informando o seu login.</p>
-      <p><a class="btn" href="/auth/login">Tentar novamente</a></p>`);
+      <p><a class="btn" href="${base}/auth/login">Tentar novamente</a></p>`);
   }
 
   async function iniciarLogin(res) {
@@ -136,12 +147,12 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     if (tentativas.size > 10000) tentativas.clear();
     const { url, tentativa } = await entra.iniciar();
     tentativas.set(tentativa.state, { tentativa, expira: agora + 10 * 60000 });
-    redirecionar(res, url, { 'Set-Cookie': cookie(COOKIE_LOGIN, tentativa.state, { seguro, caminho: '/auth', maxAge: 600 }) });
+    redirecionar(res, url, { 'Set-Cookie': cookie(COOKIE_LOGIN, tentativa.state, { seguro, caminho: em('/auth'), maxAge: 600 }) });
   }
 
   async function retorno(req, res, url) {
     const state = url.searchParams.get('state') || '';
-    const limparLogin = cookie(COOKIE_LOGIN, '', { seguro, caminho: '/auth', maxAge: 0 });
+    const limparLogin = cookie(COOKIE_LOGIN, '', { seguro, caminho: em('/auth'), maxAge: 0 });
     const pendente = tentativas.get(state);
     tentativas.delete(state);
     if (url.searchParams.get('error')) {
@@ -151,7 +162,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     // O state precisa existir no servidor e no cookie deste navegador (impede login forjado).
     if (!pendente || pendente.expira < Date.now() || lerCookies(req)[COOKIE_LOGIN] !== state) {
       return pagina(res, 400, 'Login expirado', `<h1>Login expirado</h1><p>A tentativa de login expirou ou foi iniciada em outra janela.</p>
-        <p><a class="btn btn-primario" href="/auth/login">Entrar novamente</a></p>`);
+        <p><a class="btn btn-primario" href="${base}/auth/login">Entrar novamente</a></p>`);
     }
     let declaracoes;
     try {
@@ -163,7 +174,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     }
     const { usuario, erro, identificacao } = await localizarUsuario(declaracoes);
     if (erro) return await negar(req, res, erro, identificacao);
-    redirecionar(res, '/', { 'Set-Cookie': [limparLogin, await criarSessao(usuario, req)] });
+    redirecionar(res, em('/'), { 'Set-Cookie': [limparLogin, await criarSessao(usuario, req)] });
   }
 
   // ---------------- Login local (usuário e senha) ----------------
@@ -191,7 +202,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
 
   function telaLogin(res, { status = 200, erro = '', login = '' } = {}) {
     pagina(res, status, 'Entrar', `<h1>Entrar</h1>${aviso(erro)}
-      <form method="post" action="/auth/entrar" class="form-acesso">
+      <form method="post" action="${base}/auth/entrar" class="form-acesso">
         <label class="campo">Login<input name="login" value="${esc(login)}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="200" required${login ? '' : ' autofocus'}></label>
         <label class="campo">Senha<input name="senha" type="password" autocomplete="current-password" maxlength="200" required${login ? ' autofocus' : ''}></label>
         <button class="btn btn-primario">Entrar</button>
@@ -230,7 +241,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     }
     if (registro.status !== 'ATIVO') return await negado('usuário inativo', `O usuário ${registro.login} está inativo.`, 403);
     await db.run('UPDATE usuarios SET falhas_login = 0, bloqueado_ate = NULL WHERE id = ?', registro.id);
-    redirecionar(res, registro.senha_temporaria ? '/auth/trocar-senha' : '/', { 'Set-Cookie': await criarSessao(await obterUsuario(db, registro.id), req) });
+    redirecionar(res, em(registro.senha_temporaria ? '/auth/trocar-senha' : '/'), { 'Set-Cookie': await criarSessao(await obterUsuario(db, registro.id), req) });
   }
 
   function telaTrocaSenha(res, usuario, { status = 200, erro = '' } = {}) {
@@ -240,7 +251,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
       <p class="sub">${obrigatoria
         ? `${esc(usuario.nome)}, você entrou com uma senha temporária. Escolha agora uma senha pessoal para continuar.`
         : `${esc(usuario.nome)} · ${esc(usuario.login)}`}</p>${aviso(erro)}
-      <form method="post" action="/auth/trocar-senha" class="form-acesso">
+      <form method="post" action="${base}/auth/trocar-senha" class="form-acesso">
         <input name="login" value="${esc(usuario.login)}" autocomplete="username" hidden>
         <label class="campo">${obrigatoria ? 'Senha temporária' : 'Senha atual'}<input name="atual" type="password" autocomplete="current-password" maxlength="200" required autofocus></label>
         <label class="campo">Nova senha<input name="nova" type="password" autocomplete="new-password" minlength="${senhaMinimo}" maxlength="128" required>
@@ -248,7 +259,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
         <label class="campo">Confirme a nova senha<input name="confirmacao" type="password" autocomplete="new-password" maxlength="128" required></label>
         <button class="btn btn-primario">Salvar a nova senha</button>
       </form>
-      <form method="post" action="/auth/sair" class="acoes-acesso">${obrigatoria ? '' : '<a class="btn" href="/">Voltar</a>'}<button class="btn">Sair</button></form>`);
+      <form method="post" action="${base}/auth/sair" class="acoes-acesso">${obrigatoria ? '' : `<a class="btn" href="${base}/">Voltar</a>`}<button class="btn">Sair</button></form>`);
   }
 
   async function trocarSenha(req, res, usuario) {
@@ -279,14 +290,14 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     // As outras sessões do usuário (outros computadores) são encerradas; a atual continua.
     await db.run('DELETE FROM sessoes WHERE usuario_id = ? AND token_hash <> ?', usuario.id, hash(lerCookies(req)[COOKIE_SESSAO] || ''));
     await auditar(db, { usuario: usuario.login, acao: 'SENHA_ALTERADA', detalhe: usuario.trocar_senha ? 'troca obrigatória (senha temporária)' : null, ip });
-    redirecionar(res, '/');
+    redirecionar(res, em('/'));
   }
 
   async function telaSimulada(res) {
     const usuarios = await db.all("SELECT * FROM usuarios WHERE status = 'ATIVO' ORDER BY perfil, nome");
     pagina(res, 200, 'Entrar', `<h1>Entrar (modo de desenvolvimento)</h1>
       <p class="sub">Sem Microsoft Entra ID: escolha o usuário para testar os perfis. Este modo só funciona com o servidor escutando em localhost.</p>
-      ${usuarios.length ? `<form method="post" action="/auth/simular" class="lista-usuarios">${usuarios.map((u) => `
+      ${usuarios.length ? `<form method="post" action="${base}/auth/simular" class="lista-usuarios">${usuarios.map((u) => `
         <button class="btn" name="usuario_id" value="${u.id}"><strong>${esc(u.nome)}</strong><small>${esc(PERFIS[u.perfil].rotulo)} · ${esc(u.login)}</small></button>`).join('')}
       </form>` : '<p>Nenhum usuário ativo cadastrado.</p>'}`);
   }
@@ -297,9 +308,9 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     const usuario = await usuarioDaRequisicao(req);
     if (token) (await db.run('DELETE FROM sessoes WHERE token_hash = ?', hash(token)));
     if (usuario && modo !== 'desativado') await auditar(db, { usuario: usuario.login, acao: 'LOGOUT', ip: ipDe(req) });
-    res.setHeader('Set-Cookie', cookie(COOKIE_SESSAO, '', { seguro, maxAge: 0 }));
-    if (modo === 'entra') return entra.urlSaida(new URL('/', urlPublica).href);
-    return modo === 'desativado' ? '/' : '/auth/login';
+    res.setHeader('Set-Cookie', cookie(COOKIE_SESSAO, '', { seguro, caminho: em('/'), maxAge: 0 }));
+    if (modo === 'entra') return entra.urlSaida(new URL(em('/'), urlPublica).href);
+    return em(modo === 'desativado' ? '/' : '/auth/login');
   }
 
   return {
@@ -312,7 +323,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
       if (!url.pathname.startsWith('/auth/')) return false;
       try {
         if (req.method === 'GET' && url.pathname === '/auth/login') {
-          if (modo === 'desativado' || await usuarioDaRequisicao(req)) redirecionar(res, '/');
+          if (modo === 'desativado' || await usuarioDaRequisicao(req)) redirecionar(res, em('/'));
           else if (modo === 'simulado') await telaSimulada(res);
           else if (modo === 'local') telaLogin(res);
           else await iniciarLogin(res);
@@ -320,7 +331,7 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
           await entrar(req, res);
         } else if (['GET', 'POST'].includes(req.method) && url.pathname === '/auth/trocar-senha' && modo === 'local') {
           const usuario = await usuarioDaRequisicao(req);
-          if (!usuario) redirecionar(res, '/auth/login');
+          if (!usuario) redirecionar(res, em('/auth/login'));
           else if (req.method === 'GET') telaTrocaSenha(res, usuario);
           else await trocarSenha(req, res, usuario);
         } else if (req.method === 'POST' && url.pathname === '/auth/sair') {
@@ -330,14 +341,14 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
         } else if (req.method === 'POST' && url.pathname === '/auth/simular' && modo === 'simulado') {
           const usuario = await obterUsuario(db, Number((await lerFormulario(req)).usuario_id));
           if (!usuario || usuario.status !== 'ATIVO') await negar(req, res, 'Usuário inválido ou inativo.');
-          else redirecionar(res, '/', { 'Set-Cookie': await criarSessao(usuario, req) });
+          else redirecionar(res, em('/'), { 'Set-Cookie': await criarSessao(usuario, req) });
         } else {
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Não encontrado');
         }
       } catch (e) {
         log(`Erro na autenticação: ${e.message}`);
         pagina(res, e instanceof ErroOidc ? 502 : 500, 'Erro no login', `<h1>Não foi possível entrar</h1><p>${esc(e.message)}</p>
-          <p><a class="btn" href="/auth/login">Tentar novamente</a></p>`);
+          <p><a class="btn" href="${base}/auth/login">Tentar novamente</a></p>`);
       }
       return true;
     },

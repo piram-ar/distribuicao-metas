@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { caminhoBase } from './config.js';
 
 // Cliente OpenID Connect para o Microsoft Entra ID (fluxo authorization code + PKCE,
 // aplicativo confidencial com segredo). Só usa fetch e crypto do Node.
@@ -10,7 +11,7 @@ export class ErroOidc extends Error {}
 
 export function criarClienteEntra({ tenantId, clientId, clientSecret, urlPublica }, { fetch: buscar = globalThis.fetch } = {}) {
   const autoridade = `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/v2.0`;
-  const redirectUri = new URL('/auth/retorno', urlPublica).href;
+  const redirectUri = new URL(`${caminhoBase(urlPublica)}/auth/retorno`, urlPublica).href;
   let descoberta = null;
   let chaves = null;
   let chavesBuscadasEm = 0;

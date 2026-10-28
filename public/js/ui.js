@@ -1,4 +1,4 @@
-import { formatarComUnidade, formatarValor } from '/shared/numeros.js';
+import { formatarComUnidade, formatarValor } from '../shared/numeros.js';
 
 export { formatarComUnidade, formatarValor };
 

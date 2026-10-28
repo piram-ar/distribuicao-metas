@@ -5,8 +5,8 @@ import {
 } from './ui.js';
 import {
   MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMeses,
-} from '/shared/engine.js';
-import { parseCentavos } from '/shared/numeros.js';
+} from '../shared/engine.js';
+import { parseCentavos } from '../shared/numeros.js';
 
 const ETAPAS = [['RASCUNHO', 'Distribuição pela agência'], ['ENVIADA', 'Validação do GRD'], ['VALIDADA', 'Validada']];
 const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOLVER: 'Devolvida para a agência', REABRIR: 'Reaberta' };

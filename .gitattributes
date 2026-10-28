@@ -7,5 +7,6 @@
 *.service text eol=lf
 *.timer text eol=lf
 *.conf text eol=lf
+*.inc text eol=lf
 deploy/linux/metas-admin text eol=lf
 deploy/linux/metas.env.exemplo text eol=lf

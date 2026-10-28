@@ -197,7 +197,8 @@ O script:
    `current` para ela;
 5. instala e inicia o serviço `distribuicao-metas` e o comando `metas-admin`. Com SQLite, ativa também o backup
    diário (`distribuicao-metas-backup.timer`);
-6. confere se a aplicação responde em `http://127.0.0.1:3000/api/saude`.
+6. confere se a aplicação responde em `http://127.0.0.1:3000/api/saude` (com a subpasta do `PUBLIC_URL`, se houver:
+   `http://127.0.0.1:3000/metas/api/saude`).
 
 Na primeira subida com MySQL, a aplicação cria as tabelas. O log (`journalctl -u distribuicao-metas`) mostra
 `Tabelas criadas no MySQL (esquema versão 1)`; se a conexão falhar, mostra o motivo ([MYSQL.md](MYSQL.md),
@@ -223,7 +224,9 @@ sudo systemctl restart distribuicao-metas
 ```
 
 Os valores do modelo já são os de produção: `APP_ENV=production`, `AUTH_MODE=local`, `HOST=127.0.0.1`,
-`TRUST_PROXY=true` e `DB_CLIENT=mysql` com TLS. Ajustam-se `PUBLIC_URL`, a conexão com o MySQL (`DB_*`), `PORT`
+`TRUST_PROXY=true` e `DB_CLIENT=mysql` com TLS. Ajustam-se `PUBLIC_URL` (nome próprio, como
+`https://metas.cooperativa.com.br`, ou subpasta de um nome compartilhado, como `https://apps.cooperativa.com.br/metas`),
+a conexão com o MySQL (`DB_*`), `PORT`
 (se a 3000 estiver em uso; mude também no Apache) e as regras de sessão e senha. Se alguma variável estiver
 errada, o serviço não sobe e o motivo aparece em `journalctl -u distribuicao-metas -n 20`.
 
@@ -239,6 +242,10 @@ sudo setsebool -P httpd_can_network_connect 1             # SELinux: Apache pode
 sudo apachectl configtest && sudo systemctl reload httpd
 sudo firewall-cmd --permanent --add-service=https --add-service=http && sudo firewall-cmd --reload
 ```
+
+Numa **subpasta** de um nome que já atende outros sistemas (`PUBLIC_URL=https://apps.cooperativa.com.br/metas`),
+não se cria `VirtualHost`: copie `deploy/apache/distribuicao-metas-subpasta.inc` para `/etc/httpd/conf.d/` e
+inclua-o no `VirtualHost *:443` existente ([APACHE.md](APACHE.md), passo 3B).
 
 ## 7. Primeiro administrador e usuários
 

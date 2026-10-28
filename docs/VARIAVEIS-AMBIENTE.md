@@ -31,7 +31,7 @@ exige `PUBLIC_URL` e o banco (`DB_CLIENT=mysql` com as variáveis `DB_*`, ou `DB
 |---|---|---|
 | `HOST` | `127.0.0.1` | Interface em que o Node escuta. Atrás do Apache, mantenha `127.0.0.1` (o Node não fica exposto na rede). |
 | `PORT` | `3000` | Porta HTTP do Node. Deve ser a mesma do `ProxyPass` no Apache. |
-| `PUBLIC_URL` | — (**obrigatória em production**) | Endereço público, ex.: `https://metas.cooperativa.com.br`. Precisa ser `https://` (exceto `localhost`) e a raiz do site: a aplicação não roda em subpasta. Com `https`, o cookie de sessão sai com `Secure` e a aplicação envia HSTS. |
+| `PUBLIC_URL` | — (**obrigatória em production**) | Endereço público, ex.: `https://metas.cooperativa.com.br`. Precisa ser `https://` (exceto `localhost`). Pode terminar numa subpasta (ex.: `https://apps.cooperativa.com.br/metas`): a aplicação passa a responder só dentro dela, com os cookies restritos a ela (docs/APACHE.md, passo 3B). Com `https`, o cookie de sessão sai com `Secure` e a aplicação envia HSTS. |
 | `TRUST_PROXY` | `false` | `true` quando há um proxy reverso (Apache) na frente: o IP registrado na auditoria passa a ser o último endereço do `X-Forwarded-For`, que é o que o Apache acrescentou. Não ligue sem proxy, senão o IP pode ser forjado pelo navegador. |
 ## Banco de dados
 

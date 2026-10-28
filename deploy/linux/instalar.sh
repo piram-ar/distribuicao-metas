@@ -2,11 +2,12 @@
 # Instala ou atualiza a Distribuição de Metas no Rocky Linux 9 (ou outro RHEL 9 com systemd).
 # Execute como root, a partir da pasta extraída do pacote:
 #
-#   sudo bash deploy/instalar.sh --url https://metas.cooperativa.com.br     (primeira instalação)
+#   sudo bash deploy/instalar.sh --url https://metas.cooperativa.com.br     (primeira instalação, raiz do site)
+#   sudo bash deploy/instalar.sh --url https://apps.cooperativa.com.br/metas (primeira instalação, em subpasta)
 #   sudo bash deploy/instalar.sh                                            (atualização)
 #
 # Opções:
-#   --url  <https://...>   endereço público (PUBLIC_URL) gravado no metas.env
+#   --url  <https://...>   endereço público (PUBLIC_URL) gravado no metas.env; pode terminar numa subpasta
 #   --node <caminho>       executável do Node.js (padrão: runtime do pacote, /opt/nodejs/bin/node ou o node do PATH)
 #
 # O script é idempotente: pode ser executado de novo sem perder dados. Guia completo: docs/DEPLOY-LINUX.md
@@ -105,6 +106,9 @@ if [ "$(ler_env DB_CLIENT)" = "mysql" ] && { ler_env DB_HOST | grep -q 'exemplo\
   falha "Preencha a conexão com o MySQL em $ENVFILE (DB_HOST, DB_NAME, DB_USER, DB_PASSWORD; docs/MYSQL.md) e execute de novo."
 fi
 PORTA=$(ler_env PORT); PORTA=${PORTA:-3000}
+# Subpasta do PUBLIC_URL ('' na raiz do site, '/metas' em https://apps.cooperativa.com.br/metas): a aplicação
+# responde só dentro dela, inclusive na conferência de saúde abaixo.
+BASE=$(ler_env PUBLIC_URL | sed -E 's#^[a-zA-Z]+://[^/]+##; s#/+$##')
 CLIENTE=$(ler_env DB_CLIENT); CLIENTE=${CLIENTE:-sqlite}
 DB=""
 if [ "$CLIENTE" = "mysql" ]; then
@@ -162,10 +166,10 @@ fi
 systemctl enable distribuicao-metas >/dev/null
 systemctl start distribuicao-metas
 
-msg "Aguardando a aplicação responder em http://127.0.0.1:$PORTA"
+msg "Aguardando a aplicação responder em http://127.0.0.1:$PORTA$BASE/"
 OK=0
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:$PORTA/api/saude" >/dev/null 2>&1; then OK=1; break; fi
+  if curl -fsS "http://127.0.0.1:$PORTA$BASE/api/saude" >/dev/null 2>&1; then OK=1; break; fi
   sleep 1
 done
 if [ "$OK" != 1 ]; then
@@ -182,7 +186,7 @@ ls -1dt "$PREFIXO"/releases/*/ 2>/dev/null | tail -n +$((MANTER_VERSOES + 1)) | 
   [ "$(readlink -f "$antiga")" = "$DESTINO" ] || rm -rf "$antiga"
 done
 
-msg "Distribuição de Metas $VERSAO no ar em http://127.0.0.1:$PORTA ($(ler_env PUBLIC_URL) pelo Apache)"
+msg "Distribuição de Metas $VERSAO no ar em http://127.0.0.1:$PORTA$BASE/ ($(ler_env PUBLIC_URL) pelo Apache)"
 cat <<FIM
 
 Próximos passos (só na primeira instalação):

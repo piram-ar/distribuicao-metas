@@ -1,22 +1,22 @@
 /* Identidade visual Sicredi (Manual de identidade verbal e visual). Arquivos da marca em /marca (uso interno).
    Tipografia: Exo 2 → títulos e subtítulos · Nunito → textos corridos, listas, tabelas e formulários ·
    Calibri → scripts, comandos e conteúdo técnico · Monitor Con Pro → rodapé, classificação e textos legais. */
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2.0-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2.0-Italic.otf") format("opentype"); font-weight: 400; font-style: italic; font-display: swap; }
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2-SemiBold.ttf") format("truetype"); font-weight: 600; font-style: normal; font-display: swap; }
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2-SemiBoldItalic.ttf") format("truetype"); font-weight: 600; font-style: italic; font-display: swap; }
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2.0-Bold.otf") format("opentype"); font-weight: 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "Exo 2"; src: url("/marca/fontes/Exo2.0-BoldItalic.otf") format("opentype"); font-weight: 700; font-style: italic; font-display: swap; }
-@font-face { font-family: "Nunito"; src: url("/marca/fontes/Nunito-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
-@font-face { font-family: "Nunito"; src: url("/marca/fontes/Nunito-Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; font-display: swap; }
-@font-face { font-family: "Nunito"; src: url("/marca/fontes/Nunito-Bold.ttf") format("truetype"); font-weight: 600 700; font-style: normal; font-display: swap; }
-@font-face { font-family: "Nunito"; src: url("/marca/fontes/Nunito-BoldItalic.ttf") format("truetype"); font-weight: 600 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2.0-Regular.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2.0-Italic.otf") format("opentype"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2-SemiBold.ttf") format("truetype"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2-SemiBoldItalic.ttf") format("truetype"); font-weight: 600; font-style: italic; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2.0-Bold.otf") format("opentype"); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Exo 2"; src: url("marca/fontes/Exo2.0-BoldItalic.otf") format("opentype"); font-weight: 700; font-style: italic; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("marca/fontes/Nunito-Regular.ttf") format("truetype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("marca/fontes/Nunito-Italic.ttf") format("truetype"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("marca/fontes/Nunito-Bold.ttf") format("truetype"); font-weight: 600 700; font-style: normal; font-display: swap; }
+@font-face { font-family: "Nunito"; src: url("marca/fontes/Nunito-BoldItalic.ttf") format("truetype"); font-weight: 600 700; font-style: italic; font-display: swap; }
 /* Calibri: usa a instalada no computador (Windows/Office) e só baixa o arquivo quando não houver. */
-@font-face { font-family: "Calibri Marca"; src: local("Calibri"), url("/marca/fontes/Calibri.ttf") format("truetype"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Calibri Marca"; src: local("Calibri Bold"), local("Calibri-Bold"), url("/marca/fontes/Calibri-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }
-@font-face { font-family: "Monitor Con Pro"; src: url("/marca/fontes/MonitorConPro-Light.otf") format("opentype"); font-weight: 300; font-display: swap; }
-@font-face { font-family: "Monitor Con Pro"; src: url("/marca/fontes/MonitorConPro-Medium.otf") format("opentype"); font-weight: 400 500; font-display: swap; }
-@font-face { font-family: "Monitor Con Pro"; src: url("/marca/fontes/MonitorConPro-Bold.otf") format("opentype"); font-weight: 600 700; font-display: swap; }
+@font-face { font-family: "Calibri Marca"; src: local("Calibri"), url("marca/fontes/Calibri.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Calibri Marca"; src: local("Calibri Bold"), local("Calibri-Bold"), url("marca/fontes/Calibri-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Monitor Con Pro"; src: url("marca/fontes/MonitorConPro-Light.otf") format("opentype"); font-weight: 300; font-display: swap; }
+@font-face { font-family: "Monitor Con Pro"; src: url("marca/fontes/MonitorConPro-Medium.otf") format("opentype"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Monitor Con Pro"; src: url("marca/fontes/MonitorConPro-Bold.otf") format("opentype"); font-weight: 600 700; font-display: swap; }
 
 /* Cores: Verde Sicredi Digital (#3FA110) é a cor da marca; verde escuro (#146E37) garante contraste em textos e
    botões; neutros e fundos seguem as "cores de produtos digitais" do manual. */
@@ -179,26 +179,26 @@ a { color: var(--acento); }
 /* Ícones da marca (24px, traço): o PNG é usado como máscara e herda a cor do texto, nos dois temas. */
 .icone { display: inline-block; flex: none; width: 20px; height: 20px; background-color: currentColor;
   -webkit-mask: var(--icone) center / contain no-repeat; mask: var(--icone) center / contain no-repeat; }
-.i-painel { --icone: url("/marca/icones/painel.png"); }
-.i-mesa { --icone: url("/marca/icones/mesa.png"); }
-.i-metas { --icone: url("/marca/icones/metas.png"); }
-.i-parametros { --icone: url("/marca/icones/parametros.png"); }
-.i-importacao { --icone: url("/marca/icones/importacao.png"); }
-.i-cadastros { --icone: url("/marca/icones/cadastros.png"); }
-.i-exportacao { --icone: url("/marca/icones/exportacao.png"); }
-.i-usuarios { --icone: url("/marca/icones/usuarios.png"); }
-.i-marca { --icone: url("/marca/icones/marca.png"); }
-.i-check { --icone: url("/marca/icones/check.png"); }
-.i-erro { --icone: url("/marca/icones/erro.png"); }
-.i-alerta { --icone: url("/marca/icones/alerta.png"); }
-.i-informacao { --icone: url("/marca/icones/informacao.png"); }
-.i-relogio { --icone: url("/marca/icones/relogio.png"); }
-.i-documento-check { --icone: url("/marca/icones/documento-check.png"); }
-.i-risco { --icone: url("/marca/icones/risco.png"); }
-.i-seguranca { --icone: url("/marca/icones/seguranca.png"); }
-.i-calendario { --icone: url("/marca/icones/calendario.png"); }
-.i-busca { --icone: url("/marca/icones/busca.png"); }
-.i-avatar { --icone: url("/marca/icones/avatar.png"); }
+.i-painel { --icone: url("marca/icones/painel.png"); }
+.i-mesa { --icone: url("marca/icones/mesa.png"); }
+.i-metas { --icone: url("marca/icones/metas.png"); }
+.i-parametros { --icone: url("marca/icones/parametros.png"); }
+.i-importacao { --icone: url("marca/icones/importacao.png"); }
+.i-cadastros { --icone: url("marca/icones/cadastros.png"); }
+.i-exportacao { --icone: url("marca/icones/exportacao.png"); }
+.i-usuarios { --icone: url("marca/icones/usuarios.png"); }
+.i-marca { --icone: url("marca/icones/marca.png"); }
+.i-check { --icone: url("marca/icones/check.png"); }
+.i-erro { --icone: url("marca/icones/erro.png"); }
+.i-alerta { --icone: url("marca/icones/alerta.png"); }
+.i-informacao { --icone: url("marca/icones/informacao.png"); }
+.i-relogio { --icone: url("marca/icones/relogio.png"); }
+.i-documento-check { --icone: url("marca/icones/documento-check.png"); }
+.i-risco { --icone: url("marca/icones/risco.png"); }
+.i-seguranca { --icone: url("marca/icones/seguranca.png"); }
+.i-calendario { --icone: url("marca/icones/calendario.png"); }
+.i-busca { --icone: url("marca/icones/busca.png"); }
+.i-avatar { --icone: url("marca/icones/avatar.png"); }
 
 /* Monitor Con Pro: rodapé, classificação da informação e textos legais. */
 .legal, .rodape { font-family: var(--fonte-legal); }
@@ -242,8 +242,8 @@ a { color: var(--acento); }
 .carregando { padding: 40px; text-align: center; color: var(--texto-3); }
 .vazio { padding: 28px; text-align: center; color: var(--texto-2); }
 .vazio::before { content: ""; display: block; width: 40px; height: 40px; margin: 0 auto 10px; background-color: var(--verde);
-  -webkit-mask: url("/marca/icones/informacao.png") center / contain no-repeat; mask: url("/marca/icones/informacao.png") center / contain no-repeat; }
-.vazio.erro::before { background-color: var(--erro); -webkit-mask-image: url("/marca/icones/alerta.png"); mask-image: url("/marca/icones/alerta.png"); }
+  -webkit-mask: url("marca/icones/informacao.png") center / contain no-repeat; mask: url("marca/icones/informacao.png") center / contain no-repeat; }
+.vazio.erro::before { background-color: var(--erro); -webkit-mask-image: url("marca/icones/alerta.png"); mask-image: url("marca/icones/alerta.png"); }
 .vazio strong { display: block; color: var(--texto); font-family: var(--fonte-titulo); font-size: 15px; margin-bottom: 4px; }
 .vazio p { margin: 0; }
 .vazio.erro strong { color: var(--erro); }
@@ -491,13 +491,13 @@ legend { font-weight: 650; padding: 0 6px; }
 #toasts { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 8px; z-index: 1000; max-width: min(440px, calc(100vw - 32px)); }
 .toast { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px; border-radius: 8px; background: #323c32; color: #ffffff; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); animation: entrar 0.18s ease-out; }
 .toast::before { content: ""; flex: none; width: 20px; height: 20px; background-color: currentColor;
-  -webkit-mask: url("/marca/icones/informacao.png") center / contain no-repeat; mask: url("/marca/icones/informacao.png") center / contain no-repeat; }
+  -webkit-mask: url("marca/icones/informacao.png") center / contain no-repeat; mask: url("marca/icones/informacao.png") center / contain no-repeat; }
 .toast-sucesso { background: #146e37; }
-.toast-sucesso::before { -webkit-mask-image: url("/marca/icones/check.png"); mask-image: url("/marca/icones/check.png"); }
+.toast-sucesso::before { -webkit-mask-image: url("marca/icones/check.png"); mask-image: url("marca/icones/check.png"); }
 .toast-erro { background: #aa003c; }
-.toast-erro::before { -webkit-mask-image: url("/marca/icones/erro.png"); mask-image: url("/marca/icones/erro.png"); }
+.toast-erro::before { -webkit-mask-image: url("marca/icones/erro.png"); mask-image: url("marca/icones/erro.png"); }
 .toast-alerta { background: #8c5f0f; }
-.toast-alerta::before { -webkit-mask-image: url("/marca/icones/alerta.png"); mask-image: url("/marca/icones/alerta.png"); }
+.toast-alerta::before { -webkit-mask-image: url("marca/icones/alerta.png"); mask-image: url("marca/icones/alerta.png"); }
 @keyframes entrar { from { transform: translateY(8px); opacity: 0; } }
 
 /* ---------- Responsivo ---------- */

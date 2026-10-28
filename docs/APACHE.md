@@ -2,11 +2,15 @@
 
 O Apache (httpd) recebe os acessos em HTTPS, cuida do certificado e repassa tudo para o Node.js, que escuta só em
 `127.0.0.1:3000`. A aplicação não precisa de nenhum módulo além do proxy, e o Apache não serve arquivos dela.
-Modelo pronto: `deploy/apache/distribuicao-metas.conf` (no pacote).
+Há duas formas de publicar, com um modelo pronto para cada uma (na pasta `deploy/apache/` do pacote):
 
-> A aplicação precisa ficar na **raiz** de um nome próprio (ex.: `https://metas.cooperativa.com.br/`). Ela não
-> funciona em subpasta (`https://intranet.cooperativa.com.br/metas/`), porque usa caminhos absolutos (`/api`,
-> `/auth`). Se o servidor já atende outros sites, crie um nome DNS novo e um `VirtualHost` próprio.
+| Forma | Exemplo de `PUBLIC_URL` | Modelo |
+|---|---|---|
+| **Nome próprio**, na raiz | `https://metas.cooperativa.com.br` | `distribuicao-metas.conf`: um `VirtualHost` só do sistema (passo 3) |
+| **Subpasta** de um nome compartilhado com outros sistemas (desde a v1.6.1) | `https://apps.cooperativa.com.br/metas` | `distribuicao-metas-subpasta.inc`: trecho incluído no `VirtualHost` que já existe (passo 3B) |
+
+Na subpasta, a aplicação responde só dentro dela (`/metas/...`); o resto do nome continua com os outros sistemas.
+Os cookies de sessão ficam restritos à subpasta, e o `PUBLIC_URL` precisa terminar exatamente nela.
 
 ## 1. Módulos
 
@@ -65,6 +69,46 @@ pela própria aplicação; não é preciso repeti-los no Apache.
 Se o servidor já tem um `ssl.conf` com um `VirtualHost _default_:443`, ele continua atendendo os outros nomes;
 o nosso `VirtualHost` responde só pelo `ServerName` configurado.
 
+## 3B. Subpasta num nome já publicado
+
+Use esta forma quando o nome (ex.: `apps.cooperativa.com.br`) já tem um `VirtualHost *:443` com certificado,
+atendendo outros sistemas. Nesse caso o passo 2 não se aplica: o certificado já é o desse nome.
+
+1. No `/etc/distribuicao-metas/metas.env`, informe a subpasta no endereço público e reinicie a aplicação:
+
+   ```bash
+   sudo sed -i 's#^PUBLIC_URL=.*#PUBLIC_URL=https://apps.cooperativa.com.br/metas#' /etc/distribuicao-metas/metas.env
+   sudo systemctl restart distribuicao-metas
+   ```
+
+   Na primeira instalação, o mesmo vale com `sudo bash deploy/instalar.sh --url https://apps.cooperativa.com.br/metas`.
+
+2. Copie o trecho do Apache. A extensão `.inc` impede que o `conf.d` o carregue sozinho, fora do `VirtualHost`:
+
+   ```bash
+   sudo cp deploy/apache/distribuicao-metas-subpasta.inc /etc/httpd/conf.d/
+   ```
+
+   Se a subpasta não for `/metas`, troque `/metas` nas quatro linhas do arquivo (`RedirectMatch`, `ProxyPass`,
+   `ProxyPassReverse` e `Location`).
+
+3. No arquivo do `VirtualHost *:443` desse nome (`httpd -S` mostra qual é), acrescente esta linha dentro do
+   bloco, **antes** de qualquer `ProxyPass /` de outro sistema. O Apache usa o primeiro `ProxyPass` que combina:
+
+   ```apache
+   Include conf.d/distribuicao-metas-subpasta.inc
+   ```
+
+| Diretiva do trecho | Por quê |
+|---|---|
+| `RedirectMatch 301 ^/metas$ /metas/` | Leva quem digitou sem a barra final para dentro da subpasta. |
+| `ProxyPass /metas/ http://127.0.0.1:3000/metas/` | Repassa o caminho **inteiro**, com a subpasta: a aplicação espera receber `/metas/...`. Não use `ProxyPass /metas/ http://127.0.0.1:3000/`. |
+| `timeout=300` | Importações grandes e geração de sugestões podem demorar. |
+| `RequestHeader`, `LimitRequestBody` (no `<Location>`) | Os mesmos do modelo com nome próprio, só para a subpasta. |
+
+A aplicação continua enviando os próprios cabeçalhos de segurança, só nas respostas da subpasta. O HSTS que ela
+envia vale para o nome inteiro (sem subdomínios). Num nome já servido só em HTTPS, isso não muda nada.
+
 ## 4. SELinux
 
 O Rocky Linux vem com SELinux em modo `enforcing`, que por padrão impede o Apache de abrir conexões de rede,
@@ -107,6 +151,14 @@ curl -s  https://metas.cooperativa.com.br/api/saude                # {"ok":true,
 curl -sI http://metas.cooperativa.com.br/ | head -3                # 301 para https://
 ```
 
+Na subpasta, os mesmos testes levam o prefixo:
+
+```bash
+curl -s -D - -o /dev/null https://apps.cooperativa.com.br/metas/auth/login   # HTTP/1.1 200
+curl -s  https://apps.cooperativa.com.br/metas/api/saude                    # {"ok":true,...}
+curl -sI https://apps.cooperativa.com.br/metas | head -3                    # 301 para /metas/
+```
+
 Se o certificado é de uma autoridade interna e o `curl` reclamar, teste com `curl --cacert cadeia.crt ...` ou
 pelo navegador de uma estação da rede.
 
@@ -119,4 +171,6 @@ pelo navegador de uma estação da rede.
 | 413 Request Entity Too Large na importação | arquivo maior que 50 MB | Divida o arquivo. |
 | Abre o site padrão do Apache ou outro site | `ServerName` diferente do nome acessado | Acerte o `ServerName` e o DNS; `httpd -S` lista os VirtualHosts. |
 | Login não "segura" a sessão | Acesso por HTTP ou por um nome diferente do `PUBLIC_URL` | Use o endereço exato do `PUBLIC_URL`. |
+| Subpasta: "Não encontrado" em todas as páginas | `PUBLIC_URL` sem a subpasta, ou `ProxyPass` que corta o prefixo (`.../3000/` em vez de `.../3000/metas/`) | O `PUBLIC_URL` termina na subpasta, e o `ProxyPass` repassa o caminho inteiro (passo 3B). |
+| Subpasta: abre outro sistema | `ProxyPass /` de outro sistema declarado antes do `Include` | Mova o `Include` para antes dele. |
 | Bloqueios do SELinux | `sudo ausearch -m avc -ts recent` | Use a liberação do passo 4. |

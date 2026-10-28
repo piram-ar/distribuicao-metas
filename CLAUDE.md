@@ -54,6 +54,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   (`npm test` e `npm run test:mysql`).
 - **Sem etapa de build.** O front-end é uma SPA em JavaScript puro (módulos ES, roteador por hash) servida de
   `public/`.
+- **Roda na raiz ou em subpasta** (v1.6.1): a subpasta vem do `PUBLIC_URL` (`caminhoBase` em `src/config.js`); o
+  `server.js` tira o prefixo antes das rotas, e `src/auth.js` o põe nos links, redirecionamentos e cookies. No
+  front-end, nada de caminho começando por `/`: HTML, CSS e imports são relativos, e a API e o login passam por
+  `endereco()` (`public/js/api.js`). O `test/subpasta.test.js` confere isso.
 - **Precisão decimal:** todo valor monetário/quantidade é inteiro escalado por 100; percentuais em pontos-base.
   Pesos são floats que só definem proporções; as somas fecham pelo método dos maiores restos (Largest
   Remainder). A comparação de alçada usa `BigInt`. Nunca some floats de dinheiro.
@@ -169,7 +173,7 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 - Configuração: variáveis de ambiente (`src/config.js`); `config.json` só para instalações Windows, com as
   variáveis tendo precedência. `APP_ENV` = `development` (padrão sem config.json) ou `production` (padrão com
-  config.json); produção exige `DB_PATH` e `PUBLIC_URL` https na raiz do site, recusa login simulado e seed.
+  config.json); produção exige `DB_PATH` e `PUBLIC_URL` https, recusa login simulado e seed.
 - Modos (`AUTH_MODE`): `local` (produção: usuário e senha), `entra`, `simulado` (só development com host
   loopback) e `desativado` (sem login; instalações Windows antigas sem a seção `auth`).
 - Login local: senha só como hash **scrypt** (`scrypt$logN$r$p$sal$hash`, N=2^15, r=8, p=1, sal de 16 bytes),
@@ -225,7 +229,9 @@ usuário (a SPA não recarrega só com mudança de hash).
   `/opt/distribuicao-metas/releases/<versão>` com link `current` (mantém 3), backup antes de atualizar, unidades
   systemd com `@NODE@` substituído (serviço endurecido, só `/var/lib/distribuicao-metas` gravável), timer de
   backup diário e `/usr/local/bin/metas-admin`; confere `/api/saude` no fim.
-- Apache: `ProxyPass / http://127.0.0.1:3000/`; a aplicação só funciona na raiz de um nome (caminhos absolutos).
+- Apache: nome próprio na raiz (`ProxyPass / http://127.0.0.1:3000/`, `apache/distribuicao-metas.conf`) ou, desde a
+  v1.6.1, subpasta de um nome compartilhado (`PUBLIC_URL=https://apps.../metas`; `apache/distribuicao-metas-subpasta.inc`,
+  incluído no VirtualHost existente, com `ProxyPass /metas/ http://127.0.0.1:3000/metas/`, caminho inteiro).
   SELinux exige `httpd_can_network_connect` (ou a porta como `http_port_t`). A aplicação não aceita HEAD.
 - O Rocky 9.4 não traz Node 22 no AppStream (streams 18/20, sem `node:sqlite`): use o Node oficial em `/opt`.
 - O `.gitattributes` força LF em `.sh`, `.service`, `.timer`, `.conf` e nos arquivos sem extensão de `deploy/linux`.

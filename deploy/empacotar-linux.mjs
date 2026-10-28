@@ -101,7 +101,7 @@ fs.rmSync(path.join(dist, arquivo), { force: true });
 fs.mkdirSync(staging, { recursive: true });
 
 // Arquivos de texto vão com fim de linha LF (o checkout no Windows pode ter CRLF, que quebra scripts bash e o systemd).
-const TEXTO = new Set(['.js', '.mjs', '.json', '.css', '.html', '.md', '.sh', '.service', '.timer', '.conf', '.exemplo', '.txt', '.svg', '']);
+const TEXTO = new Set(['.js', '.mjs', '.json', '.css', '.html', '.md', '.sh', '.service', '.timer', '.conf', '.inc', '.exemplo', '.txt', '.svg', '']);
 function copiar(origem, destino) {
   if (fs.statSync(origem).isDirectory()) {
     fs.mkdirSync(destino, { recursive: true });

@@ -8,7 +8,7 @@ import { criarApi } from './src/api.js';
 import { criarAutenticacao } from './src/auth.js';
 import { garantirAdministradores } from './src/acesso.js';
 import { bancoVazio, popularSeed, garantirUsuariosExemplo } from './src/seed.js';
-import { carregarConfig } from './src/config.js';
+import { carregarConfig, caminhoBase } from './src/config.js';
 
 const raiz = path.dirname(fileURLToPath(import.meta.url));
 const config = carregarConfig(raiz);
@@ -28,6 +28,7 @@ if (config.carregarDadosExemplo && await bancoVazio(db)) {
 }
 
 const { auth: opcoesAuth } = config;
+const BASE = caminhoBase(opcoesAuth.urlPublica);
 if (opcoesAuth.modo === 'simulado') await garantirUsuariosExemplo(db);
 if (opcoesAuth.modo === 'entra') {
   for (const login of await garantirAdministradores(db, opcoesAuth.administradores)) log(`Administrador inicial cadastrado: ${login}`);
@@ -41,7 +42,7 @@ if (opcoesAuth.modo !== 'desativado' && !await db.get(`SELECT 1 FROM usuarios WH
 const auth = criarAutenticacao(db, opcoesAuth, { confiarProxy: config.confiarProxy, log });
 log({
   local: `Autenticação: usuário e senha da aplicação (endereço público ${opcoesAuth.urlPublica ?? 'não informado'}).`,
-  entra: `Autenticação: Microsoft Entra ID (locatário ${opcoesAuth.tenantId}, retorno ${new URL('/auth/retorno', opcoesAuth.urlPublica || 'http://localhost').href}).`,
+  entra: `Autenticação: Microsoft Entra ID (locatário ${opcoesAuth.tenantId}, retorno ${new URL(`${BASE}/auth/retorno`, opcoesAuth.urlPublica || 'http://localhost').href}).`,
   simulado: 'Autenticação: login simulado (desenvolvimento) — escolha o usuário em /auth/login.',
   desativado: 'Atenção: autenticação DESATIVADA — qualquer pessoa com acesso à rede entra como administrador.',
 }[opcoesAuth.modo]);
@@ -99,6 +100,13 @@ function servirEstatico(url, res) {
 async function tratar(req, res) {
   for (const [nome, valor] of Object.entries(SEGURANCA)) res.setHeader(nome, valor);
   const url = new URL(req.url, 'http://localhost');
+  // Publicada em subpasta (PUBLIC_URL https://.../metas), a aplicação só responde dentro dela; daqui em diante as
+  // rotas são tratadas sem o prefixo. O Apache repassa o caminho completo (ProxyPass /metas/ ...:3000/metas/).
+  if (BASE) {
+    if (url.pathname === BASE) { res.writeHead(301, { Location: `${BASE}/${url.search}` }).end(); return; }
+    if (!url.pathname.startsWith(`${BASE}/`)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Não encontrado'); return; }
+    url.pathname = url.pathname.slice(BASE.length);
+  }
   if (await auth.tratar(req, res, url)) return;
   if (await api(req, res, url)) return;
   if (req.method !== 'GET') { res.writeHead(405).end(); return; }
@@ -106,7 +114,7 @@ async function tratar(req, res) {
   if (url.pathname === '/' || url.pathname === '/index.html') {
     const usuario = await auth.usuarioDaRequisicao(req);
     if (!usuario || usuario.trocar_senha) {
-      res.writeHead(302, { Location: usuario ? '/auth/trocar-senha' : '/auth/login', 'Cache-Control': 'no-store' }).end();
+      res.writeHead(302, { Location: `${BASE}${usuario ? '/auth/trocar-senha' : '/auth/login'}`, 'Cache-Control': 'no-store' }).end();
       return;
     }
   }
@@ -135,7 +143,7 @@ servidor.on('error', (erro) => {
 
 servidor.listen(config.porta, config.host, () => {
   const protocolo = config.https ? 'https' : 'http';
-  log(`Distribuição de Metas em ${protocolo}://localhost:${config.porta} (escutando em ${config.host})`);
+  log(`Distribuição de Metas em ${protocolo}://localhost:${config.porta}${BASE}/ (escutando em ${config.host})`);
 });
 
 // Encerramento limpo: fecha o banco para não deixar transações pendentes.

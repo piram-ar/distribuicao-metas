@@ -3,6 +3,27 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.6.1 — em desenvolvimento · Publicação em subpasta
+
+**Pedido:** a produção subiu, mas o nome é compartilhado com outros sistemas: a aplicação precisa rodar em uma
+subpasta (ex.: `https://metas.cooperativa.com.br/metas`), e não na raiz.
+
+Entregue:
+- O `PUBLIC_URL` pode terminar numa subpasta. A aplicação responde só dentro dela: `/metas` redireciona para
+  `/metas/` e o resto do nome devolve 404. Login, redirecionamentos, cookies (restritos à subpasta) e o retorno do
+  Entra ID levam o prefixo. Na raiz, nada muda.
+- Front-end com endereços relativos (HTML, CSS e imports) e chamadas à API por `endereco()` (`public/js/api.js`),
+  que descobre a raiz pelo endereço do próprio módulo. Assim, o mesmo código funciona na raiz e na subpasta.
+- Novo modelo do Apache `deploy/apache/distribuicao-metas-subpasta.inc`, incluído no `VirtualHost` que já existe.
+  O `instalar.sh` confere a saúde dentro da subpasta.
+- Cookie com o mesmo nome em dois caminhos (por exemplo, um antigo com `Path=/`): passa a valer o de caminho mais
+  específico, que o navegador envia primeiro. Antes valia o último, e o login voltava sempre para a tela de entrada.
+
+Decisões:
+- O Apache repassa o caminho **inteiro** (`ProxyPass /metas/ http://127.0.0.1:3000/metas/`). Com isso, o Node vê o
+  mesmo endereço que o navegador, e a subpasta vem só do `PUBLIC_URL`. Não há variável nova nem cabeçalho de proxy
+  para reescrever.
+
 ## v1.6.0 — 27/10/2026 · Carteira principal, indicadores de estrutura e movimentos de pessoas
 
 **Pedidos:**

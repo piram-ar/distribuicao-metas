@@ -124,6 +124,12 @@ function numero(env, nome, padrao) {
   return n;
 }
 
+// Subpasta em que a aplicação é publicada, tirada do PUBLIC_URL: '' na raiz do site, '/metas' em
+// https://apps.cooperativa.com.br/metas. O Apache repassa o caminho inteiro e o servidor remove o prefixo.
+export function caminhoBase(urlPublica) {
+  return urlPublica ? new URL(urlPublica).pathname.replace(/\/+$/, '') : '';
+}
+
 function validarAuth({ auth, host, https, producao }) {
   if (!MODOS_AUTH.includes(auth.modo)) throw new Error(`AUTH_MODE inválido: ${auth.modo} (use ${MODOS_AUTH.join(', ')}).`);
   if (auth.modo === 'simulado' && (producao || !LOOPBACK.includes(host))) {
@@ -136,7 +142,9 @@ function validarAuth({ auth, host, https, producao }) {
     if (url.protocol !== 'https:' && !LOOPBACK.includes(url.hostname)) {
       throw new Error('PUBLIC_URL deve usar https:// (o cookie de sessão só é protegido com HTTPS).');
     }
-    if (url.pathname !== '/') throw new Error('PUBLIC_URL deve ser a raiz do site (ex.: https://metas.cooperativa.com.br): a aplicação não roda em subpasta.');
+    if (url.search || url.hash || !/^(\/[A-Za-z0-9._~-]+)*\/?$/.test(url.pathname)) {
+      throw new Error(`PUBLIC_URL deve ser a raiz do site ou uma subpasta simples, sem parâmetros (ex.: https://apps.cooperativa.com.br/metas): ${auth.urlPublica}`);
+    }
   } else if (producao && ['local', 'entra'].includes(auth.modo)) {
     throw new Error('Em produção informe PUBLIC_URL com o endereço HTTPS publicado no Apache (ex.: https://metas.cooperativa.com.br).');
   }

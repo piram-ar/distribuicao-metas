@@ -5,7 +5,7 @@ import { post } from './api.js';
 import { esc, toast, erroToast, baixarArquivo } from './ui.js';
 
 // SheetJS 0.20.3 (Apache-2.0) incluído no pacote: funciona sem acesso à internet.
-const SHEETJS = '/vendor/xlsx.mjs';
+const SHEETJS = '../vendor/xlsx.mjs';
 
 export async function carregarSheetJs() {
   try {

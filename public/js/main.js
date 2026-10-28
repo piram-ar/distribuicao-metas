@@ -1,4 +1,4 @@
-import { get, post } from './api.js';
+import { get, post, endereco } from './api.js';
 import { esc, erroToast, estadoVazio, lerPreferencia, gravarPreferencia } from './ui.js';
 import { telaPainel } from './painel.js';
 import { telaMesa } from './mesa.js';
@@ -77,7 +77,7 @@ function montarUsuario() {
   el.innerHTML = `<strong title="${esc(usuario.login)}">${esc(usuario.nome)}</strong>
     <small>${esc(perfil)}${modo === 'simulado' ? ' · login simulado' : ''}</small>
     ${modo === 'desativado' ? '<small class="txt-erro">Autenticação desativada</small>'
-    : `<span class="acoes-usuario">${modo === 'local' ? '<a class="btn btn-mini" href="/auth/trocar-senha">Alterar senha</a>' : ''}<button class="btn btn-mini" id="sair" type="button">Sair</button></span>`}`;
+    : `<span class="acoes-usuario">${modo === 'local' ? `<a class="btn btn-mini" href="${endereco('/auth/trocar-senha')}">Alterar senha</a>` : ''}<button class="btn btn-mini" id="sair" type="button">Sair</button></span>`}`;
   el.querySelector('#sair')?.addEventListener('click', async () => {
     if (ctx.guarda && !ctx.guarda()) return;
     ctx.guarda = null;
@@ -112,7 +112,7 @@ document.getElementById('ciclo').addEventListener('change', (e) => {
 (async function iniciar() {
   try {
     [ctx.sessao, ctx.meta] = await Promise.all([get('/api/sessao'), get('/api/meta')]);
-    if (ctx.sessao.trocar_senha) { location.href = '/auth/trocar-senha'; return; }
+    if (ctx.sessao.trocar_senha) { location.href = endereco('/auth/trocar-senha'); return; }
     montarUsuario();
     document.getElementById('versao').textContent = `Distribuição de Metas · versão ${ctx.meta.versao}`;
     await ctx.recarregarCiclos();

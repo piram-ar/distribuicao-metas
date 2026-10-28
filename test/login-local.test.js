@@ -36,7 +36,9 @@ test('configuração: APP_ENV separa desenvolvimento e produção', () => {
     assert.throws(() => carregarConfig(raiz, { APP_ENV: 'production', PUBLIC_URL: base.PUBLIC_URL }), /DB_PATH/);
     assert.throws(() => carregarConfig(raiz, { ...base, PUBLIC_URL: '' }), /PUBLIC_URL/);
     assert.throws(() => carregarConfig(raiz, { ...base, PUBLIC_URL: 'http://metas.coop.com.br' }), /https/);
-    assert.throws(() => carregarConfig(raiz, { ...base, PUBLIC_URL: 'https://coop.com.br/metas' }), /subpasta/);
+    assert.equal(carregarConfig(raiz, { ...base, PUBLIC_URL: 'https://coop.com.br/metas' }).auth.urlPublica, 'https://coop.com.br/metas');
+    assert.throws(() => carregarConfig(raiz, { ...base, PUBLIC_URL: 'https://coop.com.br/metas?x=1' }), /subpasta/);
+    assert.throws(() => carregarConfig(raiz, { ...base, PUBLIC_URL: 'https://coop.com.br/me tas' }), /subpasta/);
     assert.throws(() => carregarConfig(raiz, { ...base, AUTH_MODE: 'simulado' }), /simulado/);
     assert.throws(() => carregarConfig(raiz, { ...base, TRUST_PROXY: 'talvez' }), /TRUST_PROXY/);
     assert.throws(() => carregarConfig(raiz, { ...base, APP_ENV: 'homologa' }), /APP_ENV/);

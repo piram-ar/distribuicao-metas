@@ -1,11 +1,16 @@
+// Raiz da aplicação ('/' ou a subpasta, ex.: '/metas/'), tirada do endereço deste módulo (<raiz>/js/api.js).
+// Os caminhos do sistema ('/api/...', '/auth/...') são escritos a partir da raiz e passam por endereco().
+const RAIZ = new URL('..', import.meta.url).pathname;
+export const endereco = (caminho) => RAIZ + caminho.replace(/^\//, '');
+
 // Sessão expirada: guarda a tela atual e vai para o login; a tela é restaurada depois.
 export function irParaLogin() {
   try { sessionStorage.setItem('metas.retorno', location.hash); } catch { /* sem armazenamento */ }
-  location.href = '/auth/login';
+  location.href = endereco('/auth/login');
 }
 
 export async function api(metodo, caminho, corpo) {
-  const resposta = await fetch(caminho, {
+  const resposta = await fetch(endereco(caminho), {
     method: metodo,
     // O cabeçalho X-Metas-Requisicao é exigido pelo servidor em toda alteração (proteção contra CSRF).
     headers: { 'X-Metas-Requisicao': '1', ...(corpo ? { 'Content-Type': 'application/json' } : {}) },
@@ -17,7 +22,7 @@ export async function api(metodo, caminho, corpo) {
   }
   if (resposta.status === 428) {
     // Senha temporária (redefinida pelo administrador): é preciso definir a senha pessoal antes de continuar.
-    location.href = '/auth/trocar-senha';
+    location.href = endereco('/auth/trocar-senha');
     throw new Error('Defina a sua nova senha para continuar…');
   }
   const dados = await resposta.json().catch(() => ({}));
