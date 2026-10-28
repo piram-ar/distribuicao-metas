@@ -3,9 +3,11 @@
 // O driver mysql2 só é carregado quando DB_CLIENT=mysql (desenvolvimento e testes usam SQLite).
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO } from './db-sqlite.js';
 
-// Versão do esquema MySQL (independente do user_version do SQLite). 1 = esquema da v1.4.0.
-export const VERSAO_ESQUEMA_MYSQL = 1;
+// Versão do esquema MySQL (independente do user_version do SQLite). 1 = esquema da v1.4.0;
+// 2 = v1.6.0 (carteira principal do grupo; histórico de agência, segmento e situação do gerente e situação do GRD).
+export const VERSAO_ESQUEMA_MYSQL = 2;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -32,6 +34,22 @@ const vinculo = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT E
   KEY ix_alvo (${alvo}),
   FOREIGN KEY (${dono}) REFERENCES ${donoRef}(id),
   FOREIGN KEY (${alvo}) REFERENCES ${alvoRef}(id)
+) ${TABELA}`;
+
+// Histórico de situação (admissão/desligamento): o alvo é o próprio status, sem chave estrangeira.
+const situacao = (tabela, dono, donoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  ${dono} INT NOT NULL,
+  situacao VARCHAR(10) NOT NULL CHECK (situacao IN ('ATIVO', 'INATIVO')),
+  inicio VARCHAR(10) NOT NULL,
+  fim VARCHAR(10),
+  registrado_em VARCHAR(30) NOT NULL,
+  registrado_por VARCHAR(254),
+  vigente_${dono} INT GENERATED ALWAYS AS (CASE WHEN fim IS NULL THEN ${dono} END) STORED,
+  CHECK (fim IS NULL OR fim > inicio),
+  UNIQUE KEY ux_vigente (vigente_${dono}),
+  KEY ix_dono (${dono}),
+  FOREIGN KEY (${dono}) REFERENCES ${donoRef}(id)
 ) ${TABELA}`;
 
 // Ordem de criação respeita as chaves estrangeiras (e é a ordem da cópia SQLite → MySQL).
@@ -86,9 +104,11 @@ export const ESQUEMA_MYSQL = [
   segmento_id INT,
   gerente_id INT,
   ${STATUS},
+  carteira_principal_id INT,
   UNIQUE KEY filial_id__nome (filial_id, nome),
   KEY ix_grupos_segmento (segmento_id),
   KEY ix_grupos_gerente (gerente_id),
+  KEY ix_grupos_principal (carteira_principal_id),
   FOREIGN KEY (filial_id) REFERENCES filiais(id),
   FOREIGN KEY (segmento_id) REFERENCES segmentos(id),
   FOREIGN KEY (gerente_id) REFERENCES gerentes(id)
@@ -114,6 +134,10 @@ export const ESQUEMA_MYSQL = [
   ['vinculos_carteira_grupo', vinculo('vinculos_carteira_grupo', 'carteira_id', 'carteiras', 'grupo_carteira_id', 'grupos_carteira')],
   ['vinculos_grupo_gerente', vinculo('vinculos_grupo_gerente', 'grupo_carteira_id', 'grupos_carteira', 'gerente_id', 'gerentes')],
   ['vinculos_filial_grd', vinculo('vinculos_filial_grd', 'filial_id', 'filiais', 'grd_id', 'grds')],
+  ['vinculos_gerente_filial', vinculo('vinculos_gerente_filial', 'gerente_id', 'gerentes', 'filial_id', 'filiais')],
+  ['vinculos_gerente_segmento', vinculo('vinculos_gerente_segmento', 'gerente_id', 'gerentes', 'segmento_id', 'segmentos')],
+  ['vinculos_gerente_situacao', situacao('vinculos_gerente_situacao', 'gerente_id', 'gerentes')],
+  ['vinculos_grd_situacao', situacao('vinculos_grd_situacao', 'grd_id', 'grds')],
   ['produtos', `CREATE TABLE IF NOT EXISTS produtos (
   id INT AUTO_INCREMENT PRIMARY KEY,
   codigo VARCHAR(50) NOT NULL,
@@ -407,6 +431,11 @@ function lerVersao(texto) {
 }
 const menorQue = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
+const existe = async (con, visao, condicao) => {
+  const [linhas] = await con.query(`SELECT 1 FROM information_schema.${visao} WHERE table_schema = DATABASE() AND ${condicao}`);
+  return linhas.length > 0;
+};
+
 // Cria as tabelas que faltam e registra a versão do esquema. Um bloqueio nomeado evita que duas instâncias
 // façam isso ao mesmo tempo. Comandos DDL no MySQL encerram a transação: por isso não há transação aqui.
 async function prepararEsquema(pool, log) {
@@ -425,8 +454,19 @@ async function prepararEsquema(pool, log) {
         throw new Error(`O banco está na versão de esquema ${registro.versao}, mais nova que a desta aplicação (${VERSAO_ESQUEMA_MYSQL}). Atualize a aplicação.`);
       }
       if (!registro || registro.versao < VERSAO_ESQUEMA_MYSQL) {
-        // Versão 1: criação inicial. Migrações futuras entram aqui, uma por versão, em ordem.
+        // Versão 1: criação inicial (CREATE TABLE IF NOT EXISTS: num banco existente não muda nada).
         for (const [, ddl] of ESQUEMA_MYSQL) await con.query(ddl);
+        // Versão 2 (v1.6): tabelas de histórico do gerente e do GRD (criadas acima), com o histórico inicial de
+        // quem já existia, e a carteira principal do grupo. A chave estrangeira da principal vem depois porque
+        // grupos_carteira é criada antes de carteiras (referência circular). Passos idempotentes.
+        const agora = new Date().toISOString();
+        for (const sql of HISTORICO_INICIAL_V16) await con.query(sql, [INICIO_DESCONHECIDO, agora]);
+        if (!(await existe(con, 'columns', "table_name = 'grupos_carteira' AND column_name = 'carteira_principal_id'"))) {
+          await con.query('ALTER TABLE grupos_carteira ADD COLUMN carteira_principal_id INT, ADD KEY ix_grupos_principal (carteira_principal_id)');
+        }
+        if (!(await existe(con, 'table_constraints', "table_name = 'grupos_carteira' AND constraint_name = 'fk_grupos_principal'"))) {
+          await con.query('ALTER TABLE grupos_carteira ADD CONSTRAINT fk_grupos_principal FOREIGN KEY (carteira_principal_id) REFERENCES carteiras(id)');
+        }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,
         [VERSAO_ESQUEMA_MYSQL, process.env.npm_package_version ?? null, new Date().toISOString()]);

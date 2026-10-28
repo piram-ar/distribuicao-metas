@@ -107,6 +107,9 @@ export async function telaCadastros(raiz, ctx, params) {
         <tbody></tbody>
       </table></div>`;
     const tbody = corpo.querySelector('tbody');
+    // Gerentes e GRDs: o status tem histórico (desligamento e readmissão com data).
+    const comSituacao = Boolean(def.campos.find((c) => c.nome === 'status')?.vinculo);
+    const rotuloStatus = (r) => (r.status === 'ATIVO' ? (comSituacao ? 'Desligar' : 'Inativar') : (comSituacao ? 'Readmitir' : 'Reativar'));
 
     const desenharLinhas = () => {
       const termo = s.busca.trim().toLowerCase();
@@ -118,7 +121,7 @@ export async function telaCadastros(raiz, ctx, params) {
           ${s.atual === 'grds' && podeEditar ? `<button class="btn btn-mini" data-acao="agencias" data-id="${r.id}">Agências</button>` : ''}
           ${COM_HISTORICO.has(s.atual) ? `<button class="btn btn-mini" data-acao="historico" data-id="${r.id}">Histórico</button>` : ''}
           ${podeEditar ? `<button class="btn btn-mini" data-acao="editar" data-id="${r.id}">Editar</button>
-            <button class="btn btn-mini" data-acao="status" data-id="${r.id}">${r.status === 'ATIVO' ? 'Inativar' : 'Reativar'}</button>
+            <button class="btn btn-mini" data-acao="status" data-id="${r.id}">${rotuloStatus(r)}</button>
             <button class="btn btn-mini btn-perigo-texto" data-acao="excluir" data-id="${r.id}">Excluir</button>` : ''}
         </td></tr>`).join('')
         : `<tr><td colspan="${colunas.length + 1}">${estadoVazio('Nenhum registro encontrado.')}</td></tr>`;
@@ -142,8 +145,13 @@ export async function telaCadastros(raiz, ctx, params) {
       if (b.dataset.acao === 'historico') abrirHistorico(reg, nome);
       if (b.dataset.acao === 'agencias') abrirAgenciasDoGrd(reg, nome);
       if (b.dataset.acao === 'status') {
+        const status = reg.status === 'ATIVO' ? 'INATIVO' : 'ATIVO';
+        if (comSituacao) {
+          abrirMovimentoDeSituacao(reg, nome, status);
+          return;
+        }
         try {
-          await patch(`/api/cad/${s.atual}/${reg.id}/status`, { status: reg.status === 'ATIVO' ? 'INATIVO' : 'ATIVO' });
+          await patch(`/api/cad/${s.atual}/${reg.id}/status`, { status });
           toast(reg.status === 'ATIVO' ? 'Registro inativado.' : 'Registro reativado.', 'sucesso');
           await carregar();
         } catch (err) { erroToast(err); }
@@ -236,11 +244,14 @@ export async function telaCadastros(raiz, ctx, params) {
     }));
   }
 
-  // Grupo de carteira: seleção das carteiras ativas da agência e do segmento do grupo.
+  // Grupo de carteira: seleção das carteiras ativas da agência e do segmento do grupo. Uma das marcadas
+  // pode ser a principal (botão de opção: no máximo uma, e só entre as marcadas).
   function carteirasDoGrupoHtml(reg, form) {
     const f = lerFormulario(form);
     if (!f.filial_id || !f.segmento_id) return '<span class="muted">Escolha a agência e o segmento para listar as carteiras.</span>';
     const marcadas = new Set([...form.querySelectorAll('input[name="carteira"]:checked')].map((c) => Number(c.value)));
+    const principal = form.dataset.carteirasIniciadas
+      ? Number(form.querySelector('input[name="principal"]:checked')?.value ?? 0) : reg?.carteira_principal_id;
     const doGrupo = (c) => reg && c.grupo_carteira_id === reg.id;
     const candidatas = (s.refs.carteiras || []).filter((c) => c.filial_id === f.filial_id && c.segmento_id === f.segmento_id && (c.status === 'ATIVO' || doGrupo(c)));
     if (!candidatas.length) return '<span class="muted">Nenhuma carteira ativa desta agência e segmento. Cadastre as carteiras antes de montar o grupo.</span>';
@@ -248,9 +259,10 @@ export async function telaCadastros(raiz, ctx, params) {
     return candidatas.sort((a, b) => a.codigo_carteira.localeCompare(b.codigo_carteira)).map((c) => {
       const marcada = form.dataset.carteirasIniciadas ? marcadas.has(c.id) : doGrupo(c);
       const situacao = doGrupo(c) ? '' : c.grupo_carteira_id ? `hoje em “${grupoNome(c.grupo_carteira_id)}” — será transferida` : 'sem grupo';
-      return `<label><input type="checkbox" name="carteira" value="${c.id}"${marcada ? ' checked' : ''}>
+      return `<div class="carteira-opcao"><label><input type="checkbox" name="carteira" value="${c.id}"${marcada ? ' checked' : ''}>
         <span><code>${esc(c.codigo_carteira)}</code> ${esc(c.nome)} ${situacao ? `<small>(${esc(situacao)})</small>` : ''}
-        ${c.status === 'INATIVO' ? '<small>(inativa)</small>' : ''}</span></label>`;
+        ${c.status === 'INATIVO' ? '<small>(inativa)</small>' : ''}</span></label>
+        <label class="carteira-principal"><input type="radio" name="principal" value="${c.id}"${marcada && c.id === principal ? ' checked' : ''}${marcada ? '' : ' disabled'}> Principal</label></div>`;
     }).join('');
   }
 
@@ -263,10 +275,11 @@ export async function telaCadastros(raiz, ctx, params) {
       largura: ehGrupo ? 760 : 640,
       montar(corpo, fechar) {
         corpo.innerHTML = `<form class="form-modal" novalidate>
-          <div class="grade-form">${def.campos.filter((c) => !c.virtual).map((c) => campoHtml(c, reg)).join('')}
+          <div class="grade-form">${def.campos.filter((c) => !c.virtual && c.formulario !== false).map((c) => campoHtml(c, reg)).join('')}
             ${ehGrupo ? `<fieldset class="campo campo-largo"><legend>Carteiras contempladas neste grupo</legend>
               <div class="lista-carteiras" data-carteiras></div>
-              <small class="ajuda">Marque as carteiras que o grupo contempla. Desmarcar retira a carteira do grupo; marcar uma carteira de outro grupo a transfere.</small>
+              <small class="ajuda">Marque as carteiras que o grupo contempla. Desmarcar retira a carteira do grupo; marcar uma carteira de outro grupo a transfere.
+                Entre as marcadas, indique a carteira principal: obrigatória e apenas uma.</small>
             </fieldset>` : ''}
             ${temVinculo ? def.campos.filter((c) => c.virtual).map((c) => campoHtml(c, reg)).join('') : ''}
           </div>
@@ -290,17 +303,74 @@ export async function telaCadastros(raiz, ctx, params) {
         };
         atualizarDependentes();
         ['filial_id', 'segmento_id'].forEach((n) => form.elements[n]?.addEventListener('change', atualizarDependentes));
+        if (ehGrupo) {
+          // A principal só pode ser uma carteira marcada: desmarcar a carteira também tira a marcação de principal;
+          // a primeira carteira marcada sem principal escolhida vira a principal.
+          form.querySelector('[data-carteiras]').addEventListener('change', (e) => {
+            if (e.target.name !== 'carteira') return;
+            const radio = e.target.closest('.carteira-opcao').querySelector('input[name="principal"]');
+            radio.disabled = !e.target.checked;
+            if (!e.target.checked) radio.checked = false;
+            else if (!form.querySelector('input[name="principal"]:checked')) radio.checked = true;
+          });
+        }
         form.querySelector('[data-cancelar]').addEventListener('click', fechar);
         form.querySelector('input, select, textarea')?.focus();
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           const dados = Object.fromEntries(def.campos.map((c) => [c.nome, form.elements[c.nome]?.value ?? '']));
-          if (ehGrupo) dados.carteiras = [...form.querySelectorAll('input[name="carteira"]:checked')].map((c) => Number(c.value));
+          if (ehGrupo) {
+            dados.carteiras = [...form.querySelectorAll('input[name="carteira"]:checked')].map((c) => Number(c.value));
+            dados.carteira_principal_id = form.querySelector('input[name="principal"]:checked')?.value ?? '';
+          }
+          const erro = form.querySelector('.erro-form');
+          if (ehGrupo && dados.carteiras.length && !dados.carteira_principal_id) {
+            erro.hidden = false;
+            erro.textContent = 'Indique a carteira principal do grupo (obrigatória quando o grupo tem carteiras).';
+            return;
+          }
           try {
             if (reg) await put(`/api/cad/${s.atual}/${reg.id}`, dados);
             else await post(`/api/cad/${s.atual}`, dados);
             fechar();
             toast(reg ? 'Alterações salvas.' : 'Registro cadastrado.', 'sucesso');
+            await carregar();
+          } catch (err) {
+            const p = form.querySelector('.erro-form');
+            p.hidden = false;
+            p.textContent = err.message;
+          }
+        });
+      },
+    });
+  }
+
+  // Desligamento ou readmissão de gerente/GRD, com a data do movimento (entra no histórico).
+  function abrirMovimentoDeSituacao(reg, nome, status) {
+    const desligar = status === 'INATIVO';
+    const def = entidades[s.atual];
+    const aviso = !desligar ? '' : s.atual === 'gerentes'
+      ? 'Antes, indique o novo gerente em cada grupo que esta pessoa conduz (Grupos de Carteira → Editar, com a mesma data).'
+      : 'Antes, transfira as agências deste GRD para outro (botão "Agências", com a mesma data).';
+    modal({
+      titulo: `${desligar ? 'Desligar' : 'Readmitir'} ${minusculo(def.singular)} · ${nome}`,
+      largura: 520,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<form class="form-modal" novalidate>
+          ${aviso ? `<p class="sub">${esc(aviso)}</p>` : ''}
+          <label class="campo">Data do ${desligar ? 'desligamento' : 'retorno'}<input name="vigencia" type="date" value="${hoje()}" max="${hoje()}" required></label>
+          <p class="erro-form" hidden></p>
+          <div class="modal-acoes"><button type="button" class="btn" data-cancelar>Cancelar</button>
+            <button class="btn ${desligar ? 'btn-perigo' : 'btn-primario'}">${desligar ? 'Desligar' : 'Readmitir'}</button></div>
+        </form>`;
+        const form = corpo.querySelector('form');
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            await patch(`/api/cad/${s.atual}/${reg.id}/status`, { status, vigencia: form.elements.vigencia.value });
+            fechar();
+            toast(desligar ? 'Desligamento registrado.' : 'Readmissão registrada.', 'sucesso');
             await carregar();
           } catch (err) {
             const p = form.querySelector('.erro-form');

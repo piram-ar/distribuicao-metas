@@ -115,11 +115,14 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 2); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
+  (`VERSAO_ESQUEMA`, hoje 3); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
   reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 1); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 2); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
+- Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
+  (`fk_grupos_principal`) é criada depois das tabelas, e a cópia SQLite → MySQL preenche a coluna no fim (`DEPOIS`
+  em `src/copiar-sqlite-mysql.js`).
 - Tipos no MySQL: ids `INT`, valores ×100 `BIGINT`, datas e instantes como texto ISO (`VARCHAR`), como no SQLite.
   Colação `utf8mb4_0900_as_ci`. O índice único "só do vínculo vigente" (`WHERE fim IS NULL` no SQLite) é uma
   coluna gerada `vigente_<dono>` com índice único. Índices únicos compostos têm o nome das colunas separadas por
@@ -141,6 +144,18 @@ usuário (a SPA não recarrega só com mudança de hash).
 - Recebem meta os grupos **ativos** do par agência + segmento com ao menos uma carteira ativa. Histórico e
   tamanho do grupo = soma das carteiras que o compõem **hoje** (a composição vigente é a melhor previsão).
   Carteiras sem grupo não recebem meta e aparecem como observação.
+- Carteira principal (v1.6): **obrigatória** em grupo com carteiras, uma só e sempre do grupo (conferido em
+  `aposGravar`, `src/cadastros.js`). Regras em `ajustarPrincipal` (`src/vinculos.js`): a principal só sai do grupo
+  se ele ficar vazio (senão, indicar outra antes); a primeira carteira de um grupo vazio vira a principal. Grupos
+  anteriores à v1.6 ficam sem principal até a próxima edição (indicador no Painel). Não entra no cálculo da sugestão.
+- Movimentos de pessoas (v1.6), todos por `registrarVinculo` com a data do movimento: gerente → agência
+  (`gerente_filial`), gerente → segmento principal (`gerente_segmento`) e situação de gerente e GRD
+  (`gerente_situacao`, `grd_situacao`: o alvo é o status ATIVO/INATIVO). Admissão = cadastro com a data;
+  desligamento/readmissão = botão de status com a data (`alterarStatus` com `vigencia`). Esses históricos são
+  `doProprio`: saem junto quando o cadastro é excluído (os demais vínculos continuam bloqueando a exclusão).
+  Os registros que já existiam receberam o histórico inicial desde 2000-01-01 (`HISTORICO_INICIAL_V16`).
+- Painel: `GET /api/painel/estrutura` (`pendenciasEstrutura`) devolve carteiras ativas sem grupo, grupos ativos
+  sem gerente e grupos sem principal, no escopo de agências do usuário.
 - `distribuicao_itens` guarda o gerente e a composição (`carteiras_json`) da geração; mudanças de grupo,
   composição, gerente ou meta marcam a sugestão como desatualizada (pendência que impede enviar/validar).
 - Fluxo por agência e ciclo (`fluxo_filial` + `fluxo_eventos`): RASCUNHO → ENVIADA (agência) → VALIDADA (GRD);

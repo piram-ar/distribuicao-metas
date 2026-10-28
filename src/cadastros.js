@@ -1,7 +1,7 @@
 import { ENTIDADES, layoutCadastro } from './entidades.js';
 import { ErroNegocio } from './erros.js';
 import { transacao, classificarErroSql } from './db.js';
-import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo } from './vinculos.js';
+import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo, TIPOS_VINCULO } from './vinculos.js';
 import { parseCentavos } from '../shared/numeros.js';
 
 function definicao(nome) {
@@ -101,11 +101,11 @@ const REGRAS = {
 const ANTES_DE_INATIVAR = {
   async grds(db, id) {
     const { n } = await db.get('SELECT COUNT(*) AS n FROM filiais WHERE grd_id = ?', id);
-    if (n) throw new ErroNegocio(409, `O GRD ainda gere ${n} agência(s). Transfira as agências para outro GRD (botão "Agências") antes de inativar.`);
+    if (n) throw new ErroNegocio(409, `O GRD ainda gere ${n} agência(s). Transfira as agências para outro GRD (botão "Agências") antes de desligar.`);
   },
   async gerentes(db, id) {
     const { n } = await db.get("SELECT COUNT(*) AS n FROM grupos_carteira WHERE gerente_id = ? AND status = 'ATIVO'", id);
-    if (n) throw new ErroNegocio(409, `O gerente conduz ${n} grupo(s) de carteira. Indique o novo gerente em cada grupo antes de inativar.`);
+    if (n) throw new ErroNegocio(409, `O gerente conduz ${n} grupo(s) de carteira. Indique o novo gerente em cada grupo antes de desligar.`);
   },
   async grupos_carteira(db, id) {
     const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?', id);
@@ -155,6 +155,17 @@ async function aposGravar(db, nome, def, id, reg, entrada, { usuario }) {
   }
   if (nome === 'grupos_carteira' && entrada.carteiras !== undefined) {
     await definirCarteirasDoGrupo(db, id, entrada.carteiras, { inicio, usuario });
+  }
+  // Carteira principal: uma só, obrigatória quando o grupo tem carteiras e sempre entre as carteiras do grupo.
+  if (nome === 'grupos_carteira') {
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?', id);
+    if (n && !reg.carteira_principal_id) throw new ErroNegocio(422, 'Indique a carteira principal do grupo (obrigatória quando o grupo tem carteiras).');
+    if (reg.carteira_principal_id) {
+      const principal = await db.get('SELECT codigo_carteira, grupo_carteira_id FROM carteiras WHERE id = ?', reg.carteira_principal_id);
+      if (principal.grupo_carteira_id !== id) {
+        throw new ErroNegocio(422, `A carteira principal (${principal.codigo_carteira}) precisa estar entre as carteiras do grupo.`);
+      }
+    }
   }
 }
 
@@ -206,13 +217,36 @@ export async function atualizar(db, nome, id, entrada, { usuario = null } = {}) 
   }
 }
 
-export async function alterarStatus(db, nome, id, status) {
+// Inativar/reativar. Onde o status tem histórico (gerentes e GRDs: desligamento e readmissão), a mudança vale a
+// partir de `vigencia` (vazia = hoje).
+export async function alterarStatus(db, nome, id, status, { vigencia = null, usuario = null } = {}) {
   const def = definicao(nome);
   if (!['ATIVO', 'INATIVO'].includes(status)) throw new ErroNegocio(422, 'Status inválido.');
   if (!(await db.get(`SELECT 1 FROM ${nome} WHERE id = ?`, id))) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
   if (status === 'INATIVO') await ANTES_DE_INATIVAR[nome]?.(db, id);
-  await db.run(`UPDATE ${nome} SET status = ? WHERE id = ?`, status, id);
+  const vinculo = def.campos.find((c) => c.nome === 'status').vinculo;
+  if (vinculo) await registrarVinculo(db, vinculo, id, status, { inicio: lerVigencia(vigencia), usuario });
+  else await db.run(`UPDATE ${nome} SET status = ? WHERE id = ?`, status, id);
   return await db.get(`SELECT * FROM ${nome} WHERE id = ?`, id);
+}
+
+// Pendências de estrutura para o Painel, nas agências do escopo (null = todas): carteiras ativas sem grupo,
+// grupos ativos sem gerente e grupos com carteiras sem a carteira principal.
+export async function pendenciasEstrutura(db, permitidas = null) {
+  const doEscopo = (linhas) => linhas.filter((l) => !permitidas || permitidas.has(l.filial_id));
+  const [carteiras, semGerente, semPrincipal] = await Promise.all([
+    db.all(`SELECT c.id, c.codigo_carteira, c.nome, c.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
+      FROM carteiras c JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id
+      WHERE c.status = 'ATIVO' AND c.grupo_carteira_id IS NULL ORDER BY f.codigo_filial, c.codigo_carteira`),
+    db.all(`SELECT g.id, g.nome, g.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
+      FROM grupos_carteira g JOIN filiais f ON f.id = g.filial_id LEFT JOIN segmentos s ON s.id = g.segmento_id
+      WHERE g.status = 'ATIVO' AND g.gerente_id IS NULL ORDER BY f.codigo_filial, g.nome`),
+    db.all(`SELECT g.id, g.nome, g.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
+      FROM grupos_carteira g JOIN filiais f ON f.id = g.filial_id LEFT JOIN segmentos s ON s.id = g.segmento_id
+      WHERE g.carteira_principal_id IS NULL AND EXISTS (SELECT 1 FROM carteiras c WHERE c.grupo_carteira_id = g.id)
+      ORDER BY f.codigo_filial, g.nome`),
+  ]);
+  return { carteiras_sem_grupo: doEscopo(carteiras), grupos_sem_gerente: doEscopo(semGerente), grupos_sem_principal: doEscopo(semPrincipal) };
 }
 
 // ---------------- Importação de cadastros (CSV/XLSX) ----------------
@@ -331,8 +365,15 @@ export async function importarCadastro(db, nome, linhas, { simular = true, arqui
 export async function excluir(db, nome, id) {
   const def = definicao(nome);
   try {
-    const { changes } = await db.run(`DELETE FROM ${nome} WHERE id = ?`, id);
-    if (!changes) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
+    await transacao(db, async () => {
+      // O histórico só do próprio registro (agência, segmento e situação do gerente/GRD) sai junto; vínculos com
+      // outros registros (grupos, agências) continuam impedindo a exclusão.
+      for (const t of Object.values(TIPOS_VINCULO).filter((v) => v.doProprio && v.tabelaDono === nome)) {
+        await db.run(`DELETE FROM ${t.tabela} WHERE ${t.dono} = ?`, id);
+      }
+      const { changes } = await db.run(`DELETE FROM ${nome} WHERE id = ?`, id);
+      if (!changes) throw new ErroNegocio(404, `${def.singular} não encontrad${def.genero}.`);
+    });
   } catch (e) {
     throw traduzirErroSql(e, def);
   }

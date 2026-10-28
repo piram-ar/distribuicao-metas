@@ -1,10 +1,15 @@
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 
-// Vínculos com vigência: carteira → grupo, grupo → gerente de negócios, agência → GRD.
+// Vínculos com vigência: carteira → grupo, grupo → gerente de negócios, agência → GRD, gerente → agência e
+// segmento, e a situação (admissão/desligamento) de gerentes e GRDs.
 // O vínculo vigente fica na própria tabela (coluna `coluna`) e o histórico em `tabela`, com
 // início inclusivo e fim exclusivo. É o que permite analisar, no tempo, o desempenho do grupo
 // independente do gerente e os grupos/carteiras por onde cada gerente passou.
+//  - `situacao`: o alvo é o texto do status (ATIVO/INATIVO), não um registro de outra tabela.
+//  - `doProprio`: histórico só do dono; é apagado junto quando o registro é excluído.
+export const SITUACOES = { ATIVO: 'Ativo (admissão ou readmissão)', INATIVO: 'Desligado' };
+
 export const TIPOS_VINCULO = {
   carteira_grupo: {
     tabela: 'vinculos_carteira_grupo', dono: 'carteira_id', alvo: 'grupo_carteira_id',
@@ -20,6 +25,26 @@ export const TIPOS_VINCULO = {
     tabela: 'vinculos_filial_grd', dono: 'filial_id', alvo: 'grd_id',
     tabelaDono: 'filiais', coluna: 'grd_id', tabelaAlvo: 'grds',
     rotulo: 'Agência → GRD',
+  },
+  gerente_filial: {
+    tabela: 'vinculos_gerente_filial', dono: 'gerente_id', alvo: 'filial_id',
+    tabelaDono: 'gerentes', coluna: 'filial_id', tabelaAlvo: 'filiais',
+    rotulo: 'Gerente de negócios → agência', doProprio: true,
+  },
+  gerente_segmento: {
+    tabela: 'vinculos_gerente_segmento', dono: 'gerente_id', alvo: 'segmento_id',
+    tabelaDono: 'gerentes', coluna: 'segmento_principal_id', tabelaAlvo: 'segmentos',
+    rotulo: 'Gerente de negócios → segmento', doProprio: true,
+  },
+  gerente_situacao: {
+    tabela: 'vinculos_gerente_situacao', dono: 'gerente_id', alvo: 'situacao',
+    tabelaDono: 'gerentes', coluna: 'status', situacao: true,
+    rotulo: 'Gerente de negócios: admissão e desligamento', doProprio: true,
+  },
+  grd_situacao: {
+    tabela: 'vinculos_grd_situacao', dono: 'grd_id', alvo: 'situacao',
+    tabelaDono: 'grds', coluna: 'status', situacao: true,
+    rotulo: 'GRD: admissão e desligamento', doProprio: true,
   },
 };
 
@@ -57,6 +82,7 @@ export async function registrarVinculo(db, tipo, donoId, novoId, { inicio = hoje
   return transacao(db, async () => {
     const atual = await db.get(`SELECT * FROM ${t.tabela} WHERE ${t.dono} = ? AND fim IS NULL`, donoId);
     await db.run(`UPDATE ${t.tabelaDono} SET ${t.coluna} = ? WHERE id = ?`, novoId, donoId);
+    if (tipo === 'carteira_grupo') await ajustarPrincipal(db, donoId, novoId);
     if ((atual?.[t.alvo] ?? null) === novoId) return false;
     if (atual) {
       if (inicio < atual.inicio) {
@@ -77,9 +103,29 @@ export async function registrarVinculo(db, tipo, donoId, novoId, { inicio = hoje
   });
 }
 
+// Carteira principal (obrigatória em grupo com carteiras), chamada depois de a carteira trocar de grupo:
+//  - a principal só sai do grupo se ele ficar vazio; senão é preciso indicar outra principal antes;
+//  - a primeira carteira de um grupo vazio vira a principal dele.
+async function ajustarPrincipal(db, carteiraId, grupoId) {
+  const origem = await db.get('SELECT id, nome FROM grupos_carteira WHERE carteira_principal_id = ? AND id <> ?', carteiraId, grupoId ?? 0);
+  if (origem) {
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?', origem.id);
+    if (n) {
+      const { codigo_carteira: codigo } = await db.get('SELECT codigo_carteira FROM carteiras WHERE id = ?', carteiraId);
+      throw new ErroNegocio(422, `A carteira ${codigo} é a principal do grupo "${origem.nome}". Indique outra carteira principal nesse grupo antes de transferi-la ou retirá-la.`);
+    }
+    await db.run('UPDATE grupos_carteira SET carteira_principal_id = NULL WHERE id = ?', origem.id);
+  }
+  if (grupoId !== null) {
+    await db.run(`UPDATE grupos_carteira SET carteira_principal_id = ? WHERE id = ? AND carteira_principal_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM carteiras WHERE grupo_carteira_id = ? AND id <> ?)`, carteiraId, grupoId, grupoId, carteiraId);
+  }
+}
+
 const NOMES = {
   carteiras: "codigo_carteira || ' · ' || nome",
   grupos_carteira: 'nome',
+  segmentos: "codigo || ' · ' || nome",
   gerentes: "matricula || ' · ' || nome",
   grds: "matricula || ' · ' || nome",
   filiais: "codigo_filial || ' · ' || nome",
@@ -90,6 +136,12 @@ const NOMES = {
 export async function historicoVinculos(db, entidade, id) {
   const linhas = [];
   for (const [tipo, t] of Object.entries(TIPOS_VINCULO)) {
+    if (t.situacao) {
+      if (t.tabelaDono !== entidade) continue;
+      linhas.push(...(await db.all(`SELECT id, inicio, fim, registrado_em, registrado_por, situacao FROM ${t.tabela}
+        WHERE ${t.dono} = ? ORDER BY inicio DESC, id DESC`, id)).map(({ situacao, ...l }) => ({ ...l, relacionado: SITUACOES[situacao], tipo, rotulo: t.rotulo, lado: 'dono' })));
+      continue;
+    }
     for (const [lado, chave, outra, outraTabela] of [['dono', t.dono, t.alvo, t.tabelaAlvo], ['alvo', t.alvo, t.dono, t.tabelaDono]]) {
       if ((lado === 'dono' ? t.tabelaDono : t.tabelaAlvo) !== entidade) continue;
       linhas.push(...(await db.all(`SELECT v.id, v.inicio, v.fim, v.registrado_em, v.registrado_por, x.${NOMES[outraTabela]} AS relacionado
@@ -109,10 +161,16 @@ export async function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio
   const ids = new Set(carteiraIds.map(Number));
   const atuais = (await db.all('SELECT id FROM carteiras WHERE grupo_carteira_id = ?', grupoId)).map((c) => c.id);
   if (ids.size && grupo.status !== 'ATIVO') throw new ErroNegocio(422, 'O grupo está inativo: reative-o antes de vincular carteiras.');
+  if (grupo.carteira_principal_id && !ids.has(grupo.carteira_principal_id)) {
+    const { codigo_carteira: codigo } = await db.get('SELECT codigo_carteira FROM carteiras WHERE id = ?', grupo.carteira_principal_id);
+    throw new ErroNegocio(422, `A carteira principal (${codigo}) precisa estar entre as carteiras do grupo.`);
+  }
   return transacao(db, async () => {
     let incluidas = 0;
     let removidas = 0;
-    for (const id of ids) {
+    // A principal de outro grupo vai por último: se todas as carteiras dele vierem, ele já estará vazio.
+    const principais = new Set((await db.all('SELECT carteira_principal_id AS id FROM grupos_carteira WHERE id <> ? AND carteira_principal_id IS NOT NULL', grupoId)).map((g) => g.id));
+    for (const id of [...ids].sort((a, b) => principais.has(a) - principais.has(b))) {
       const c = await db.get('SELECT * FROM carteiras WHERE id = ?', id);
       if (!c) throw new ErroNegocio(422, `Carteira ${id} não encontrada.`);
       if (c.grupo_carteira_id === grupoId) continue;

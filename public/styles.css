@@ -320,6 +320,13 @@ input.invalida, select.invalida { border-color: var(--erro); background: var(--e
 .kpi span:not(.icone) { padding-right: 28px; }
 .kpi strong { font-family: var(--fonte-titulo); font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kpis-mini .kpi { box-shadow: none; padding: 10px 14px; }
+.titulo-secao { margin: 4px 0 10px; font-family: var(--fonte-titulo); }
+.kpi-botao { font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.kpi-botao:hover:not(:disabled) { border-color: var(--verde); }
+.kpi-botao:focus-visible { outline: 2px solid var(--verde); outline-offset: 2px; }
+.kpi-botao:disabled { cursor: default; }
+.kpi.alerta { border-top-color: var(--alerta); }
+.kpi.alerta > .icone { color: var(--alerta); }
 .kpis-mini .kpi strong { font-size: 18px; }
 .kpi.ok strong { color: var(--ok); }
 .kpi.erro strong { color: var(--erro); }
@@ -577,6 +584,10 @@ fieldset.campo legend { padding: 0; margin-bottom: 5px; }
 .lista-carteiras label { display: flex; gap: 8px; align-items: center; font-weight: 400; color: var(--texto); }
 .lista-carteiras input { min-height: auto; margin: 0; accent-color: var(--acento); }
 .lista-carteiras small { color: var(--texto-3); }
+.lista-carteiras .carteira-opcao { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.lista-carteiras .carteira-principal { flex: none; font-size: 13px; color: var(--texto-2); }
+.lista-carteiras .carteira-principal:has(input:disabled) { opacity: 0.45; }
+.lista-carteiras .carteira-principal:has(input:checked) { font-weight: 700; color: var(--acento); }
 .grade .linha-grupo .col-nome { padding-left: 22px; font-weight: 400; line-height: 1.2; }
 .grupo-carteiras { font-family: var(--mono); }
 .campo small.ajuda, .ajuda-campo { font-weight: 400; color: var(--texto-3); font-size: 12px; }

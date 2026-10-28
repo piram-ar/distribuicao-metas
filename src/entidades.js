@@ -6,6 +6,8 @@
 //  - `vinculo` (em campos ref): a troca é registrada no histórico de vínculos (src/vinculos.js), com a
 //    data informada no campo virtual `vigencia`.
 //  - `calculadas`: colunas só de leitura devolvidas pela listagem.
+//  - `formulario: false`: o formulário não desenha o campo; ele tem controle próprio (ex.: a carteira
+//    principal é marcada na lista de carteiras do grupo).
 
 const STATUS = {
   nome: 'status', rotulo: 'Status', tipo: 'enum', padrao: 'ATIVO', exemplo: 'ATIVO',
@@ -14,9 +16,11 @@ const STATUS = {
 
 // Campo virtual (não é coluna): data de início dos vínculos alterados no formulário ou na linha importada.
 const VIGENCIA = {
-  nome: 'vigencia', rotulo: 'Vigência das mudanças de vínculo', tipo: 'data', virtual: true, coluna: 'data_vigencia',
-  exemplo: '01/10/2026', ajuda: 'Data a partir da qual vale a troca de vínculo. Vazio = hoje.',
+  nome: 'vigencia', rotulo: 'Data do movimento (vigência)', tipo: 'data', virtual: true, coluna: 'data_vigencia',
+  exemplo: '01/10/2026', ajuda: 'Data a partir da qual vale a mudança (troca de vínculo, admissão ou desligamento). Vazio = hoje.',
 };
+// Status com histórico: a inativação é o desligamento e a reativação, a readmissão, na data do movimento.
+const SITUACAO = (vinculo) => ({ ...STATUS, rotulo: 'Situação', opcoes: { ATIVO: 'Ativo', INATIVO: 'Desligado' }, vinculo });
 
 export const PORTES = {
   PORTE_I: 'Porte I', PORTE_II: 'Porte II', PORTE_III: 'Porte III',
@@ -47,7 +51,8 @@ export const ENTIDADES = {
       { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: '30101' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Marcos Regional' },
       { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: 'marcos.regional@coop.exemplo' },
-      STATUS,
+      SITUACAO('grd_situacao'),
+      VIGENCIA,
     ],
   },
   segmentos: {
@@ -70,9 +75,13 @@ export const ENTIDADES = {
       { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: '10612' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Fernanda Lima' },
       { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: 'fernanda.lima@coop.exemplo' },
-      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
-      { nome: 'segmento_principal_id', rotulo: 'Segmento principal', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento_principal', exemplo: 'PF-VAR' },
-      STATUS,
+      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101', vinculo: 'gerente_filial' },
+      {
+        nome: 'segmento_principal_id', rotulo: 'Segmento principal', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento_principal',
+        exemplo: 'PF-VAR', vinculo: 'gerente_segmento',
+      },
+      SITUACAO('gerente_situacao'),
+      VIGENCIA,
     ],
   },
   carteiras: {
@@ -104,6 +113,10 @@ export const ENTIDADES = {
       { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
       { nome: 'segmento_id', rotulo: 'Segmento', tipo: 'ref', ref: 'segmentos', obrigatorio: true, coluna: 'codigo_segmento', exemplo: 'PF-VAR' },
       { nome: 'gerente_id', rotulo: 'Gerente de negócios', tipo: 'ref', ref: 'gerentes', coluna: 'matricula_gerente', exemplo: '10234', vinculo: 'grupo_gerente' },
+      {
+        nome: 'carteira_principal_id', rotulo: 'Carteira principal', tipo: 'ref', ref: 'carteiras', coluna: 'codigo_carteira_principal',
+        exemplo: 'C0101-01', formulario: false, ajuda: 'Obrigatória quando o grupo tem carteiras.',
+      },
       STATUS,
       VIGENCIA,
     ],

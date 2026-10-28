@@ -12,6 +12,7 @@ const TABELAS = [
   'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
   'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos',
   'vinculos_carteira_grupo', 'vinculos_grupo_gerente', 'vinculos_filial_grd',
+  'vinculos_gerente_filial', 'vinculos_gerente_segmento', 'vinculos_gerente_situacao', 'vinculos_grd_situacao',
   'carteiras', 'grupos_carteira', 'gerentes', 'produtos', 'segmentos', 'filiais', 'grds',
 ];
 // Início dos vínculos de exemplo: o começo do histórico importado.
@@ -58,6 +59,7 @@ export async function popularSeed(db) {
 
   await transacao(db, async () => {
     await db.exec('UPDATE usuarios SET grd_id = NULL');
+    await db.exec('UPDATE grupos_carteira SET carteira_principal_id = NULL'); // referência circular com carteiras
     for (const t of TABELAS) await db.exec(`DELETE FROM ${t}`);
     const inserir = async (sql, ...params) => (await db.run(sql, ...params)).lastInsertRowid;
     const vincular = (tipo, dono, alvo) => registrarVinculo(db, tipo, dono, alvo, { inicio: INICIO_VINCULOS, usuario: 'dados de exemplo' });
@@ -67,6 +69,7 @@ export async function popularSeed(db) {
       OESTE: await inserir(grdSql, '30101', 'Marcos Regional', 'marcos.regional@coop.exemplo'),
       NORTE: await inserir(grdSql, '30102', 'Luciana Regional', 'luciana.regional@coop.exemplo'),
     };
+    for (const r of Object.values(grd)) await vincular('grd_situacao', r, 'ATIVO');
     const filialSql = 'INSERT INTO filiais (codigo_filial, nome, cidade_uf, porte) VALUES (?, ?, ?, ?)';
     const filial = {
       F1: await inserir(filialSql, '0101', 'Agência Centro', 'Cascavel/PR', 'PORTE_V'),
@@ -95,6 +98,12 @@ export async function popularSeed(db) {
       DIEGO: await inserir(gerenteSql, '20113', 'Diego Farias', 'diego.farias@coop.exemplo', filial.F2, seg.PF),
       ELISA: await inserir(gerenteSql, '20376', 'Elisa Kovalski', 'elisa.kovalski@coop.exemplo', filial.F2, seg.AG),
     };
+    for (const id of Object.values(gn)) {
+      const g = await db.get('SELECT filial_id, segmento_principal_id FROM gerentes WHERE id = ?', id);
+      await vincular('gerente_filial', id, g.filial_id);
+      await vincular('gerente_segmento', id, g.segmento_principal_id);
+      await vincular('gerente_situacao', id, 'ATIVO');
+    }
 
     // O gerente de negócios atua sobre o grupo: [chave, nome, agência, segmento, gerente].
     const grupo = {};

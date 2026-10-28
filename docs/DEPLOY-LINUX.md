@@ -99,7 +99,7 @@ servidor por uma das formas abaixo.
 Com o repositório **público**, baixe direto:
 
 ```bash
-VERSAO=v1.5.1
+VERSAO=v1.6.0
 BASE=https://github.com/piram-ar/distribuicao-metas/releases/download/$VERSAO
 curl -fsSLO "$BASE/distribuicao-metas-${VERSAO#v}-linux.tar.gz"
 curl -fsSLO "$BASE/distribuicao-metas-${VERSAO#v}-linux.tar.gz.sha256"
@@ -130,7 +130,7 @@ O arquivo deve ter uma única linha: `Authorization: Bearer github_pat_...`.
 **Baixar uma versão** (troque `VERSAO`):
 
 ```bash
-VERSAO=v1.5.1
+VERSAO=v1.6.0
 REPO=piram-ar/distribuicao-metas
 cd /tmp
 sudo curl -fsSL -H @/root/github-metas.cabecalho -H "Accept: application/vnd.github+json" \
@@ -153,7 +153,7 @@ Quando o token expirar, gere outro (mesmos passos) e troque a linha do arquivo. 
 
 ### 3.2 Copiar da sua máquina
 
-`scp dist/distribuicao-metas-1.5.1-linux.tar.gz* usuario@servidor:/tmp/`.
+`scp dist/distribuicao-metas-1.6.0-linux.tar.gz* usuario@servidor:/tmp/`.
 
 ### 3.3 Conferir e extrair
 
@@ -161,9 +161,9 @@ No servidor, confira e extraia:
 
 ```bash
 cd /tmp
-sha256sum -c distribuicao-metas-1.5.1-linux.tar.gz.sha256     # deve mostrar: OK
-tar -xzf distribuicao-metas-1.5.1-linux.tar.gz --no-same-owner
-cd distribuicao-metas-1.5.1
+sha256sum -c distribuicao-metas-1.6.0-linux.tar.gz.sha256     # deve mostrar: OK
+tar -xzf distribuicao-metas-1.6.0-linux.tar.gz --no-same-owner
+cd distribuicao-metas-1.6.0
 ```
 
 ## 4. Instalar

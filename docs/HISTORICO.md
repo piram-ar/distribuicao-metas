@@ -3,6 +3,43 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.6.0 — 27/10/2026 · Carteira principal, indicadores de estrutura e movimentos de pessoas
+
+**Pedidos:**
+1. No cadastro do grupo de carteira, marcar uma das carteiras selecionadas como a "principal": marcação única e
+   **obrigatória**.
+2. No Painel do ciclo, indicadores de carteiras sem grupo e de grupos sem gerente.
+3. Registrar, com a data do movimento: gerente que muda de agência ou de segmento, é desligado ou é contratado e
+   assume carteiras existentes (grupo novo, carteiras de um grupo divididas em dois); GRD contratado ou desligado;
+   agência que muda de GRD.
+
+Entregue:
+- Opção **Principal** ao lado de cada carteira no formulário do grupo: só nas carteiras marcadas, a primeira marcada
+  já vem como principal, e o grupo com carteiras não salva sem ela. Coluna **Carteira principal** na lista de grupos
+  e na importação (`codigo_carteira_principal`).
+- A principal não sai do grupo enquanto ele tiver outras carteiras: é preciso indicar outra antes. Quando um grupo
+  novo leva todas as carteiras de outro (inclusive a principal), o antigo fica vazio e sem principal. A primeira
+  carteira de um grupo vazio vira a principal dele.
+- Painel: **Carteiras sem grupo**, **Grupos sem gerente** e **Grupos sem carteira principal** (para os grupos criados
+  antes desta versão), cada um com a lista e o atalho para o cadastro, no escopo de agências do usuário.
+- Histórico com data do gerente de negócios (agência, segmento principal, admissão/desligamento) e do GRD
+  (admissão/desligamento). Os botões viraram **Desligar** e **Readmitir** e pedem a data. O cadastro tem o campo
+  **Data do movimento**, que vale para trocas de vínculo e para a admissão. O histórico aparece no botão
+  "Histórico" e em quatro bases novas de **Exportar para Power BI**.
+- Já existiam com histórico: carteira → grupo, grupo → gerente e agência → GRD.
+
+Decisões:
+| Decisão | Motivo |
+|---|---|
+| Coluna `grupos_carteira.carteira_principal_id`, e não uma marca em `carteiras` | Uma coluna no grupo garante a unicidade sem índice parcial (que o MySQL não tem) |
+| Principal obrigatória só em grupo com carteiras; grupos antigos sem principal ficam no indicador | Não há como escolher a principal dos grupos existentes automaticamente; o formulário exige a escolha na próxima edição |
+| Bloquear a saída da principal em vez de escolher outra sozinho | A escolha da principal é decisão do planejamento |
+| Data do movimento com dia (não só ano/mês) | Mesmo padrão dos vínculos existentes; a exportação e a atribuição do realizado trabalham por mês (último dia do mês) |
+| Desligamento como histórico de situação (ATIVO/INATIVO) | Permite readmissão e mostra o período desligado |
+| Histórico do próprio gerente/GRD sai junto na exclusão | Cadastro feito por engano continua podendo ser excluído; quem conduziu grupos ou agências segue bloqueado |
+| Registros existentes recebem o histórico inicial desde 01/01/2000 | Data de início desconhecida, como na migração da v1.2 |
+| Esquemas: SQLite versão 3, MySQL versão 2 | Tabelas novas, coluna e chave estrangeira com passos idempotentes; no MySQL a FK da principal vem depois porque `grupos_carteira` é criada antes de `carteiras` |
+
 ## v1.5.1 — 27/10/2026 · Interruptor de modo claro/escuro
 
 **Pedido:** uma forma de alternar entre o modo escuro e o claro.

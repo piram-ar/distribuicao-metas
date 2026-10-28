@@ -1,5 +1,21 @@
 import { get, post } from './api.js';
-import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast } from './ui.js';
+import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast, modal } from './ui.js';
+
+// Pendências de estrutura (GET /api/painel/estrutura), nas agências do escopo do usuário.
+const INDICADORES = {
+  carteiras_sem_grupo: {
+    titulo: 'Carteiras sem grupo', icone: 'i-cadastros', coluna: 'Carteira', cadastro: 'carteiras', destino: 'carteiras',
+    ajuda: 'Carteiras ativas que não pertencem a nenhum grupo: não recebem meta. Inclua cada uma num grupo (formulário do grupo ou da carteira).',
+  },
+  grupos_sem_gerente: {
+    titulo: 'Grupos sem gerente', icone: 'i-avatar', coluna: 'Grupo de carteira', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
+    ajuda: 'Grupos ativos sem gerente de negócios. Indique o gerente no formulário do grupo, com a data do movimento.',
+  },
+  grupos_sem_principal: {
+    titulo: 'Grupos sem carteira principal', icone: 'i-alerta', coluna: 'Grupo de carteira', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
+    ajuda: 'Grupos com carteiras e sem a carteira principal (obrigatória). Indique a principal no formulário do grupo.',
+  },
+};
 
 // Selo da etapa do fluxo de cada agência no ciclo.
 function situacao(f) {
@@ -14,9 +30,10 @@ export async function telaPainel(raiz, ctx) {
     raiz.innerHTML = estadoVazio('Nenhum ciclo de metas cadastrado.', 'Crie um ciclo em Parâmetros do ciclo ou importe metas da Matriz.');
     return;
   }
-  const [filiais, ciclo] = await Promise.all([
+  const [filiais, ciclo, estrutura] = await Promise.all([
     get(`/api/painel?ano=${ctx.ano}`),
     Promise.resolve(ctx.ciclos.find((c) => c.ano === ctx.ano)),
+    get('/api/painel/estrutura'),
   ]);
   const validadas = filiais.filter((f) => f.fluxo.status === 'VALIDADA').length;
   const enviadas = filiais.filter((f) => f.fluxo.status === 'ENVIADA').length;
@@ -42,6 +59,15 @@ export async function telaPainel(raiz, ctx) {
       <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas</span><strong>${fechados} / ${pares}</strong></div>
       <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong></div>
     </section>
+    <h2 class="titulo-secao">Estrutura das carteiras</h2>
+    <section class="kpis">
+      ${Object.entries(INDICADORES).map(([chave, ind]) => {
+        const n = estrutura[chave].length;
+        return `<button type="button" class="kpi kpi-botao ${n ? 'alerta' : 'ok'}" data-indicador="${chave}" ${n ? '' : 'disabled'}>
+          <span class="icone ${ind.icone}" aria-hidden="true"></span><span>${esc(ind.titulo)}</span><strong>${n}</strong>
+          <small>${n ? 'Ver a lista' : 'Nenhuma pendência'}</small></button>`;
+      }).join('')}
+    </section>
     <section class="cartoes-filiais">
       ${filiais.length ? filiais.map((f) => {
         const pct = f.pares ? Math.round((f.pares_fechados / f.pares) * 100) : 0;
@@ -61,6 +87,26 @@ export async function telaPainel(raiz, ctx) {
         </article>`;
       }).join('') : estadoVazio(...semEscopo)}
     </section>`;
+
+  raiz.querySelectorAll('[data-indicador]').forEach((b) => b.addEventListener('click', () => {
+    const ind = INDICADORES[b.dataset.indicador];
+    const linhas = estrutura[b.dataset.indicador];
+    const podeCorrigir = ctx.pode('cadastros.editar');
+    modal({
+      titulo: `${ind.titulo} (${linhas.length})`,
+      largura: 760,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<p class="sub">${esc(ind.ajuda)}</p>
+          <div class="tabela-wrap"><table class="tabela compacta">
+            <thead><tr><th>Agência</th><th>Segmento</th><th>${ind.coluna}</th></tr></thead>
+            <tbody>${linhas.map((l) => `<tr><td>${esc(l.codigo_filial)} · ${esc(l.filial_nome)}</td><td>${esc(l.segmento_nome ?? '—')}</td>
+              <td>${l.codigo_carteira ? `<code>${esc(l.codigo_carteira)}</code> ` : ''}${esc(l.nome)}</td></tr>`).join('')}</tbody>
+          </table></div>
+          ${podeCorrigir ? `<div class="modal-acoes"><a class="btn btn-primario" href="#/cadastros?e=${ind.cadastro}">Abrir ${esc(ind.destino)}</a></div>` : ''}`;
+        corpo.querySelector('a')?.addEventListener('click', fechar);
+      },
+    });
+  }));
 
   raiz.querySelector('#p-exemplo')?.addEventListener('click', async () => {
     const ok = await confirmar('Todos os cadastros, metas, históricos e distribuições serão apagados e substituídos pelos dados de exemplo.',

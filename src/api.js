@@ -157,7 +157,8 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   { auditar: (corpo) => corpo.simular === false });
   rota('PUT', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p, corpo, usuario }) =>
     cadastros.atualizar(db, p.entidade, inteiro(p.id, 'id'), corpo, { usuario: usuario.login }));
-  rota('PATCH', '/api/cad/:entidade/:id/status', 'cadastros.editar', ({ p, corpo }) => cadastros.alterarStatus(db, p.entidade, inteiro(p.id, 'id'), corpo.status));
+  rota('PATCH', '/api/cad/:entidade/:id/status', 'cadastros.editar', ({ p, corpo, usuario }) =>
+    cadastros.alterarStatus(db, p.entidade, inteiro(p.id, 'id'), corpo.status, { vigencia: corpo.vigencia, usuario: usuario.login }));
   rota('DELETE', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p }) => cadastros.excluir(db, p.entidade, inteiro(p.id, 'id')));
 
   // ---- Vínculos com vigência ----
@@ -237,6 +238,7 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     return args;
   };
   rota('GET', '/api/painel', 'painel.ver', ({ q, usuario }) => mesa.painel(db, inteiro(q.ano, 'ano'), acesso.filiaisPermitidas(usuario)));
+  rota('GET', '/api/painel/estrutura', 'painel.ver', ({ usuario }) => cadastros.pendenciasEstrutura(db, acesso.filiaisPermitidas(usuario)));
   rota('GET', '/api/mesa/filiais', 'mesa.ver', async ({ usuario }) => {
     const permitidas = acesso.filiaisPermitidas(usuario);
     return (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))

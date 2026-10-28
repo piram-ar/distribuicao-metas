@@ -31,6 +31,34 @@ export const EXPORTACOES = {
       FROM vinculos_filial_grd v JOIN filiais f ON f.id = v.filial_id JOIN grds r ON r.id = v.grd_id
       ORDER BY f.codigo_filial, v.inicio`,
   },
+  vinculos_gerente_agencia: {
+    titulo: 'Histórico: gerente de negócios → agência',
+    descricao: 'Em qual agência cada gerente esteve em cada período (transferências entre agências).',
+    sql: `SELECT ge.matricula AS matricula_gerente, ge.nome AS gerente, f.codigo_filial, f.nome AS agencia, v.inicio, v.fim, v.registrado_em, v.registrado_por
+      FROM vinculos_gerente_filial v JOIN gerentes ge ON ge.id = v.gerente_id JOIN filiais f ON f.id = v.filial_id
+      ORDER BY ge.matricula, v.inicio`,
+  },
+  vinculos_gerente_segmento: {
+    titulo: 'Histórico: gerente de negócios → segmento',
+    descricao: 'Segmento principal de cada gerente em cada período.',
+    sql: `SELECT ge.matricula AS matricula_gerente, ge.nome AS gerente, s.codigo AS codigo_segmento, s.nome AS segmento, v.inicio, v.fim, v.registrado_em, v.registrado_por
+      FROM vinculos_gerente_segmento v JOIN gerentes ge ON ge.id = v.gerente_id JOIN segmentos s ON s.id = v.segmento_id
+      ORDER BY ge.matricula, v.inicio`,
+  },
+  situacao_gerentes: {
+    titulo: 'Histórico: admissão e desligamento de gerentes de negócios',
+    descricao: 'Períodos de cada gerente como ativo ou desligado (o início de um período desligado é a data do desligamento).',
+    sql: `SELECT ge.matricula AS matricula_gerente, ge.nome AS gerente, v.situacao, v.inicio, v.fim, v.registrado_em, v.registrado_por
+      FROM vinculos_gerente_situacao v JOIN gerentes ge ON ge.id = v.gerente_id
+      ORDER BY ge.matricula, v.inicio`,
+  },
+  situacao_grds: {
+    titulo: 'Histórico: admissão e desligamento de GRDs',
+    descricao: 'Períodos de cada GRD como ativo ou desligado.',
+    sql: `SELECT r.matricula AS matricula_grd, r.nome AS grd, v.situacao, v.inicio, v.fim, v.registrado_em, v.registrado_por
+      FROM vinculos_grd_situacao v JOIN grds r ON r.id = v.grd_id
+      ORDER BY r.matricula, v.inicio`,
+  },
   realizado_grupo_mes: {
     titulo: 'Realizado mensal por grupo de carteira',
     descricao: 'Histórico importado por carteira, somado no grupo e no gerente vigentes em cada mês. Carteiras sem grupo no mês aparecem com o grupo vazio.',
