@@ -4,7 +4,7 @@
 #
 #   sudo bash deploy/instalar.sh --url https://metas.cooperativa.com.br     (primeira instalação, raiz do site)
 #   sudo bash deploy/instalar.sh --url https://apps.cooperativa.com.br/metas (primeira instalação, em subpasta)
-#   sudo bash deploy/instalar.sh                                            (atualização)
+#   sudo bash deploy/instalar.sh                                            (atualização; prefira o metas-atualizar)
 #
 # Opções:
 #   --url  <https://...>   endereço público (PUBLIC_URL) gravado no metas.env; pode terminar numa subpasta
@@ -43,7 +43,8 @@ done
 command -v systemctl >/dev/null || falha "systemd não encontrado."
 if [ -n "$URL" ]; then
   URL="${URL%/}"
-  [[ "$URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || falha "--url deve ser https://nome-do-servidor (sem caminho), ex.: https://metas.cooperativa.com.br"
+  [[ "$URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$ ]] \
+    || falha "--url deve ser https://nome-do-servidor ou https://nome-do-servidor/subpasta, ex.: https://metas.cooperativa.com.br"
 fi
 
 VERSAO=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$PACOTE/app/package.json" | head -1)
@@ -146,15 +147,16 @@ mv "$DESTINO.novo" "$DESTINO"
 ln -sfn "$DESTINO" "$PREFIXO/current"
 
 # ------------------------------------------------------------------ systemd e metas-admin
-msg "Instalando o serviço systemd, o backup diário e o metas-admin"
+msg "Instalando o serviço systemd, o backup diário, o metas-admin e o metas-atualizar"
 for unidade in distribuicao-metas.service distribuicao-metas-backup.service distribuicao-metas-backup.timer; do
   sed "s#@NODE@#$NODE_BIN#g" "$PACOTE/deploy/$unidade" > "/etc/systemd/system/$unidade"
   chmod 644 "/etc/systemd/system/$unidade"
 done
 sed "s#@NODE@#$NODE_BIN#g" "$PACOTE/deploy/metas-admin" > /usr/local/bin/metas-admin
 chmod 755 /usr/local/bin/metas-admin
+install -m 755 "$PACOTE/deploy/metas-atualizar" /usr/local/bin/metas-atualizar
 if command -v restorecon >/dev/null; then
-  restorecon -RF "$PREFIXO" "$DADOS" "$CONF" /usr/local/bin/metas-admin /etc/systemd/system/distribuicao-metas* || true
+  restorecon -RF "$PREFIXO" "$DADOS" "$CONF" /usr/local/bin/metas-admin /usr/local/bin/metas-atualizar /etc/systemd/system/distribuicao-metas* || true
 fi
 systemctl daemon-reload
 if [ "$CLIENTE" = "mysql" ]; then

@@ -3,7 +3,7 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
-## v1.6.1 — em desenvolvimento · Publicação em subpasta
+## v1.6.1 — em desenvolvimento · Publicação em subpasta e deploy em um comando
 
 **Pedido:** a produção subiu, mas o nome é compartilhado com outros sistemas: a aplicação precisa rodar em uma
 subpasta (ex.: `https://metas.cooperativa.com.br/metas`), e não na raiz.
@@ -19,7 +19,17 @@ Entregue:
 - Cookie com o mesmo nome em dois caminhos (por exemplo, um antigo com `Path=/`): passa a valer o de caminho mais
   específico, que o navegador envia primeiro. Antes valia o último, e o login voltava sempre para a tela de entrada.
 
+- **Deploy mais rápido** (pedido seguinte): o processo manual era pull do GitHub, envio ao GitLab interno,
+  build, cópia ao servidor, extração e `instalar.sh`. Agora são dois comandos: `git push` (com
+  `npm run gitlab -- <url>`, um push vai ao GitHub e ao GitLab) e `npm run deploy` (testes, pacote, envio por SSH e
+  `metas-atualizar` no servidor). O `metas-atualizar` volta sozinho para a versão anterior se a nova não subir, e
+  `--voltar` faz a volta manual.
+- `instalar.sh --url` passa a aceitar endereço com subpasta.
+
 Decisões:
+- Deploy: SSH a partir da máquina que gera o pacote, que já tem acesso ao servidor. Fica para depois a pipeline
+  no GitLab, que gera o pacote na tag, com o servidor baixando do repositório de pacotes por HTTPS. O
+  `metas-atualizar` serve aos dois caminhos.
 - O Apache repassa o caminho **inteiro** (`ProxyPass /metas/ http://127.0.0.1:3000/metas/`). Com isso, o Node vê o
   mesmo endereço que o navegador, e a subpasta vem só do `PUBLIC_URL`. Não há variável nova nem cabeçalho de proxy
   para reescrever.

@@ -30,6 +30,8 @@ npm.cmd test          # todos os testes (node --test, SQLite em memória); preci
 npm.cmd run test:mysql  # mesma suíte num schema MySQL de teste: TEST_MYSQL_URL=mysql://u:s@host:3306/schema?ssl=true&verificar=ca
 npm.cmd run seed      # recria data/metas.db com os dados de exemplo
 npm.cmd run build     # roda os testes e gera dist/distribuicao-metas-<versão>-linux.tar.gz + .sha256 (produção)
+npm.cmd run deploy    # build + envio por SSH + metas-atualizar no servidor (DEPLOY_SSH no .env)
+npm.cmd run gitlab -- <url>   # git push passa a enviar também ao GitLab interno (só .git/config)
 npm.cmd run empacotar # pacote Windows: dist/distribuicao-metas-<versão>.zip + .sha256
 npm.cmd run usuarios -- criar-admin <login> <nome>   # usuário com senha temporária (login local)
 ```
@@ -229,6 +231,12 @@ usuário (a SPA não recarrega só com mudança de hash).
   `/opt/distribuicao-metas/releases/<versão>` com link `current` (mantém 3), backup antes de atualizar, unidades
   systemd com `@NODE@` substituído (serviço endurecido, só `/var/lib/distribuicao-metas` gravável), timer de
   backup diário e `/usr/local/bin/metas-admin`; confere `/api/saude` no fim.
+- Atualização (v1.6.1): `npm run deploy` (`deploy/publicar.mjs`; servidor em `DEPLOY_SSH` no `.env`, fora do Git)
+  gera o pacote, envia por `scp` com o `deploy/linux/metas-atualizar` e o roda por `ssh -t` com sudo. O
+  `metas-atualizar` confere o sha256, roda o `instalar.sh`, confere saúde e versão e, se falhar, volta o `current`
+  para a versão anterior. Também tem `--voltar [versão]`. Com MySQL, pede a confirmação do backup do DBA (ou
+  `--backup-confirmado`). `npm run gitlab -- <url>` faz o `git push` ir também ao GitLab interno; o endereço fica
+  só no `.git/config`.
 - Apache: nome próprio na raiz (`ProxyPass / http://127.0.0.1:3000/`, `apache/distribuicao-metas.conf`) ou, desde a
   v1.6.1, subpasta de um nome compartilhado (`PUBLIC_URL=https://apps.../metas`; `apache/distribuicao-metas-subpasta.inc`,
   incluído no VirtualHost existente, com `ProxyPass /metas/ http://127.0.0.1:3000/metas/`, caminho inteiro).
@@ -251,8 +259,8 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ## Publicação e versões
 
-- Repositório **público** (<https://github.com/piram-ar/distribuicao-metas>), a pedido do usuário, até ele
-  sinalizar para torná-lo privado; ficou privado por algumas horas em 27/10/2026.
+- Repositório **privado** (<https://github.com/piram-ar/distribuicao-metas>) desde 28/10/2026, a pedido do usuário
+  (foi público até a v1.6.1; já tinha ficado privado por algumas horas em 27/10/2026).
 - Desde a v1.5.0 o repositório e as Releases incluem `public/marca/`: fontes licenciadas (Calibri, Monitor Con Pro)
   e ícones da Sicredi. A publicação foi decisão explícita do usuário, ciente do risco de licença e de uso da marca.
 - Commits com o e-mail noreply do GitHub; não coloque e-mails pessoais, caminhos locais, dados reais da

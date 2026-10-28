@@ -9,4 +9,5 @@
 *.conf text eol=lf
 *.inc text eol=lf
 deploy/linux/metas-admin text eol=lf
+deploy/linux/metas-atualizar text eol=lf
 deploy/linux/metas.env.exemplo text eol=lf

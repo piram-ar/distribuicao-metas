@@ -1,0 +1,130 @@
+#!/bin/bash
+# Atualiza a Distribuição de Metas a partir do pacote (instalado em /usr/local/bin/metas-atualizar). Em um comando:
+# confere o SHA-256, extrai numa pasta temporária, roda o instalar.sh, confere a saúde e a versão e, se a versão
+# nova não subir, volta sozinho para a anterior. O metas.env e o banco são mantidos.
+#
+#   sudo metas-atualizar /var/tmp/distribuicao-metas-1.6.2-linux.tar.gz   (o .sha256 precisa estar ao lado)
+#   sudo metas-atualizar --backup-confirmado <pacote>   MySQL: o DBA já confirmou o backup (não pergunta)
+#   sudo metas-atualizar --voltar [versão]              volta para a versão anterior (ou a informada) em releases/
+#
+# O "npm run deploy" (deploy/publicar.mjs) envia o pacote e chama este script. Guia: docs/DEPLOY-LINUX.md, seção 8.
+set -euo pipefail
+
+APP=distribuicao-metas
+PREFIXO=/opt/distribuicao-metas
+ENVFILE=/etc/distribuicao-metas/metas.env
+
+msg() { printf '\n==> %s\n' "$*"; }
+aviso() { printf 'AVISO: %s\n' "$*" >&2; }
+falha() { printf '\nERRO: %s\n' "$*" >&2; exit 1; }
+
+BACKUP_OK=0
+VOLTAR=0
+PACOTE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --backup-confirmado) BACKUP_OK=1; shift ;;
+    --voltar) VOLTAR=1; shift ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -*) falha "Opção desconhecida: $1 (use --help)" ;;
+    *) [ -z "$PACOTE" ] || falha "Informe um pacote só."; PACOTE="$1"; shift ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || falha "Execute como root: sudo metas-atualizar $*"
+[ -f "$ENVFILE" ] || falha "$ENVFILE não encontrado: a primeira instalação é feita com o instalar.sh (docs/DEPLOY-LINUX.md, seção 4)."
+
+ler_env() { sed -n "s/^$1=//p" "$ENVFILE" | tail -1 | tr -d '\r'; }
+PORTA=$(ler_env PORT); PORTA=${PORTA:-3000}
+BASE=$(ler_env PUBLIC_URL | sed -E 's#^[a-zA-Z]+://[^/]+##; s#/+$##')
+SAUDE="http://127.0.0.1:$PORTA$BASE/api/saude"
+
+# Espera a aplicação responder (até 30 s) e imprime a versão que está no ar.
+versao_no_ar() {
+  local resposta
+  for _ in $(seq 1 30); do
+    if resposta=$(curl -fsS "$SAUDE" 2>/dev/null); then
+      printf '%s' "$resposta" | sed -n 's/.*"versao":"\([^"]*\)".*/\1/p'
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# Aponta o "current" para uma versão de releases/ e reinicia o serviço.
+ativar() {
+  systemctl stop "$APP" 2>/dev/null || true
+  ln -sfn "$1" "$PREFIXO/current"
+  systemctl start "$APP"
+}
+
+ATUAL=$(readlink -f "$PREFIXO/current" 2>/dev/null || true)
+
+# ------------------------------------------------------------------ Voltar para outra versão
+if [ "$VOLTAR" = 1 ]; then
+  if [ -n "$PACOTE" ]; then
+    ALVO="$PREFIXO/releases/$PACOTE"
+  else
+    # A mais recente em releases/ que não é a ativa.
+    ALVO=$(ls -1dt "$PREFIXO"/releases/*/ 2>/dev/null | sed 's#/$##' | while read -r d; do
+      [ "$(readlink -f "$d")" = "$ATUAL" ] || { echo "$d"; break; }
+    done || true)
+  fi
+  [ -n "$ALVO" ] && [ -f "$ALVO/server.js" ] || falha "Versão para voltar não encontrada. Disponíveis: $(ls "$PREFIXO/releases" | tr '\n' ' ')"
+  msg "Voltando de $(basename "$ATUAL") para $(basename "$ALVO")"
+  ativar "$ALVO"
+  NO_AR=$(versao_no_ar) || falha "A versão $(basename "$ALVO") não respondeu em $SAUDE (journalctl -u $APP)."
+  msg "Versão $NO_AR no ar."
+  aviso "Se a versão de que você saiu alterou as tabelas, restaure também o backup do banco (docs/DEPLOY-LINUX.md, seção 8)."
+  exit 0
+fi
+
+# ------------------------------------------------------------------ Conferir o pacote
+[ -n "$PACOTE" ] || falha "Informe o pacote: sudo metas-atualizar /caminho/distribuicao-metas-<versão>-linux.tar.gz"
+[ -f "$PACOTE" ] || falha "Pacote não encontrado: $PACOTE"
+PACOTE=$(readlink -f "$PACOTE")
+NOME=$(basename "$PACOTE")
+[[ "$NOME" =~ ^distribuicao-metas-([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.-]*)-linux\.tar\.gz$ ]] \
+  || falha "Nome de pacote inesperado: $NOME (esperado distribuicao-metas-<versão>-linux.tar.gz)."
+VERSAO="${BASH_REMATCH[1]}"
+[ -f "$PACOTE.sha256" ] || falha "Falta o $NOME.sha256 ao lado do pacote."
+msg "Conferindo o SHA-256 de $NOME"
+(cd "$(dirname "$PACOTE")" && sha256sum -c --quiet "$NOME.sha256") || falha "SHA-256 não confere: pacote corrompido ou alterado."
+
+if [ "$(ler_env DB_CLIENT)" = "mysql" ] && [ "$BACKUP_OK" != 1 ]; then
+  if [ -t 0 ]; then
+    printf '\nA versão nova pode atualizar as tabelas do MySQL na primeira subida.\n'
+    read -r -p "O DBA confirmou um backup recente do schema $(ler_env DB_NAME)? [s/N] " RESPOSTA
+    [[ "$RESPOSTA" =~ ^[sS] ]] || falha "Atualização cancelada: confirme o backup com o DBA e execute de novo."
+  else
+    falha "MySQL: confirme o backup com o DBA e execute de novo com --backup-confirmado."
+  fi
+fi
+
+# ------------------------------------------------------------------ Instalar
+TEMP=$(mktemp -d /var/tmp/metas-atualizar.XXXXXX)
+trap 'rm -rf "$TEMP"' EXIT
+msg "Extraindo em $TEMP"
+tar -xzf "$PACOTE" -C "$TEMP" --no-same-owner
+[ -f "$TEMP/distribuicao-metas-$VERSAO/deploy/instalar.sh" ] || falha "Pacote sem deploy/instalar.sh."
+
+[ -n "$ATUAL" ] && msg "Versão ativa: $(basename "$ATUAL") → nova: $VERSAO"
+if ! bash "$TEMP/distribuicao-metas-$VERSAO/deploy/instalar.sh"; then
+  if [ -n "$ATUAL" ] && [ -d "$ATUAL" ]; then
+    msg "A versão $VERSAO não subiu: voltando para $(basename "$ATUAL")"
+    ativar "$ATUAL"
+    if NO_AR=$(versao_no_ar); then
+      aviso "Versão $NO_AR de volta no ar. Se a $VERSAO chegou a alterar as tabelas, avalie restaurar o backup do banco (docs/DEPLOY-LINUX.md, seção 8)."
+    else
+      aviso "A versão anterior também não respondeu: veja journalctl -u $APP."
+    fi
+  fi
+  falha "Atualização para $VERSAO falhou (detalhes acima e em journalctl -u $APP)."
+fi
+
+NO_AR=$(versao_no_ar) || falha "A aplicação parou de responder em $SAUDE."
+[ "$NO_AR" = "$VERSAO" ] || falha "No ar está a versão $NO_AR, e não a $VERSAO."
+msg "Atualização concluída: versão $VERSAO no ar ($(ler_env PUBLIC_URL))."
+[ -n "$ATUAL" ] && [ "$(basename "$ATUAL")" != "$VERSAO" ] && echo "Para voltar: sudo metas-atualizar --voltar"
+exit 0

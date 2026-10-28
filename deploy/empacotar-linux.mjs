@@ -8,7 +8,7 @@
 //
 // Conteúdo do pacote:
 //   app/      aplicação (server.js, src, shared, public, package.json, node_modules de produção) — sem testes nem dados
-//   deploy/   instalar.sh, serviço e timer do systemd, metas-admin, metas.env.exemplo, apache/
+//   deploy/   instalar.sh, serviço e timer do systemd, metas-admin, metas-atualizar, metas.env.exemplo, apache/
 //   docs/     guias de deploy, Apache e variáveis de ambiente
 //   runtime/  Node.js para Linux x64 (só com --node)
 import fs from 'node:fs';
@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // Executáveis no pacote (755); os demais arquivos ficam 644 e as pastas 755.
-const EXECUTAVEIS = /(\.sh|\/metas-admin)$/;
+const EXECUTAVEIS = /(\.sh|\/metas-admin|\/metas-atualizar)$/;
 
 // Arquivo tar (formato ustar) com o conteúdo da pasta `origem`, sob o nome `base`.
 function montarTar(origem, base) {

@@ -153,7 +153,8 @@ Quando o token expirar, gere outro (mesmos passos) e troque a linha do arquivo. 
 
 ### 3.2 Copiar da sua máquina
 
-`scp dist/distribuicao-metas-1.6.0-linux.tar.gz* usuario@servidor:/tmp/`.
+`scp dist/distribuicao-metas-1.6.0-linux.tar.gz* usuario@servidor:/tmp/`. Para as atualizações, o
+`npm run deploy` faz a cópia e a instalação de uma vez (seção 8.1).
 
 ### 3.3 Conferir e extrair
 
@@ -287,23 +288,58 @@ bloqueada).
 ## 8. Atualizar para uma nova versão
 
 **Antes, confirme com o DBA que há um backup recente do MySQL**: a versão nova pode atualizar as tabelas na
-primeira subida.
+primeira subida. O `metas-atualizar` pergunta isso antes de começar. Com `--backup-confirmado`, ele não pergunta.
 
-```bash
-cd /tmp && tar -xzf distribuicao-metas-<nova>-linux.tar.gz --no-same-owner && cd distribuicao-metas-<nova>
-sudo bash deploy/instalar.sh
+### 8.1 Em um comando, da máquina que gera o pacote (recomendado)
+
+Uma vez, no `.env` da raiz do projeto (fora do Git), informe o servidor. O usuário precisa ser root ou ter sudo,
+e o acesso SSH deve ser por chave (`ssh-copy-id usuario@servidor`):
+
+```
+DEPLOY_SSH=usuario@servidor-de-producao
+# DEPLOY_SSH_PORTA=22
+# DEPLOY_PASTA=/var/tmp
 ```
 
-O script troca a pasta da aplicação, reinicia o serviço e confere se ele responde; com SQLite, ele mesmo faz o
-backup do banco antes. O `metas.env` e o banco são mantidos. Ficam guardadas as 3 últimas versões em `releases/`.
+A cada versão:
 
-**Voltar para a versão anterior** (se a nova apresentar problema):
+```powershell
+npm.cmd run deploy                          # pergunta no servidor se o backup do MySQL foi confirmado
+npm.cmd run deploy -- --backup-confirmado   # o DBA já confirmou
+```
+
+O comando:
+1. roda os testes e gera o pacote (o mesmo do `npm run build`; aceita `--node <runtime>`);
+2. envia, por `scp`, o pacote, o `.sha256` e o `metas-atualizar` para `DEPLOY_PASTA`;
+3. roda o `metas-atualizar` no servidor (por `ssh`, com `sudo`);
+4. apaga os arquivos enviados quando a atualização termina bem. Se falhar, eles ficam no servidor, e a mensagem
+   mostra o comando para tentar de novo.
+
+### 8.2 No servidor, com o pacote já copiado
 
 ```bash
-ls /opt/distribuicao-metas/releases/                       # versões disponíveis
-sudo systemctl stop distribuicao-metas
-sudo ln -sfn /opt/distribuicao-metas/releases/<versão anterior> /opt/distribuicao-metas/current
-sudo systemctl start distribuicao-metas
+sudo metas-atualizar /var/tmp/distribuicao-metas-<nova>-linux.tar.gz    # o .sha256 precisa estar ao lado
+```
+
+O `metas-atualizar`, instalado em `/usr/local/bin` desde a v1.6.1:
+- confere o SHA-256;
+- extrai o pacote numa pasta temporária e roda o `instalar.sh`. Ele troca a pasta da aplicação, reinicia o
+  serviço e, com SQLite, faz antes o backup do banco;
+- confere se a aplicação responde e se a versão no ar é a nova;
+- **se a versão nova não subir, volta sozinho para a anterior**;
+- apaga a pasta temporária.
+
+O `metas.env` e o banco são mantidos. Ficam guardadas as 3 últimas versões em `releases/`. Na primeira vez que o
+`metas-atualizar` ainda não estiver no servidor, use o 8.1, que envia o script junto, ou o caminho antigo:
+extraia o pacote e rode `sudo bash deploy/instalar.sh`.
+
+### 8.3 Voltar para a versão anterior
+
+Se a versão nova apresentar problema depois de no ar:
+
+```bash
+sudo metas-atualizar --voltar             # a versão mais recente em releases/ que não é a ativa
+sudo metas-atualizar --voltar 1.6.0       # uma versão específica (ls /opt/distribuicao-metas/releases/)
 ```
 
 Se a versão nova alterou as tabelas, restaure também o banco do backup feito antes da atualização. As alterações

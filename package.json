@@ -12,6 +12,8 @@
     "backup": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/backup.js",
     "usuarios": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/usuarios-cli.js",
     "build": "node deploy/empacotar-linux.mjs",
+    "deploy": "node --env-file-if-exists=.env deploy/publicar.mjs",
+    "gitlab": "node deploy/configurar-gitlab.mjs",
     "empacotar": "powershell -NoProfile -ExecutionPolicy Bypass -File empacotar.ps1"
   },
   "engines": {
