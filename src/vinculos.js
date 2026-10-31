@@ -1,8 +1,9 @@
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
+import { PAPEIS } from './entidades.js';
 
-// Vínculos com vigência: carteira → grupo, grupo → gerente de negócios, agência → GRD, gerente → agência e
-// segmento, e a situação (admissão/desligamento) de gerentes e GRDs.
+// Vínculos com vigência: carteira → grupo, grupo → responsáveis (gerente, assistente e promotor de negócios),
+// agência → GRD, responsável → agência e segmento, e a situação (admissão/desligamento) dos responsáveis e GRDs.
 // O vínculo vigente fica na própria tabela (coluna `coluna`) e o histórico em `tabela`, com
 // início inclusivo e fim exclusivo. É o que permite analisar, no tempo, o desempenho do grupo
 // independente do gerente e os grupos/carteiras por onde cada gerente passou.
@@ -10,37 +11,42 @@ import { transacao } from './db.js';
 //  - `doProprio`: histórico só do dono; é apagado junto quando o registro é excluído.
 export const SITUACOES = { ATIVO: 'Ativo (admissão ou readmissão)', INATIVO: 'Desligado' };
 
+// Vínculos de cada papel de responsável (ex.: grupo_gerente, gerente_filial, gerente_segmento, gerente_situacao).
+const vinculosDoPapel = ({ papel, tabela, coluna, rotulo }) => ({
+  [`grupo_${papel}`]: {
+    tabela: `vinculos_grupo_${papel}`, dono: 'grupo_carteira_id', alvo: coluna,
+    tabelaDono: 'grupos_carteira', coluna, tabelaAlvo: tabela,
+    rotulo: `Grupo de carteira → ${rotulo.toLowerCase()}`,
+  },
+  [`${papel}_filial`]: {
+    tabela: `vinculos_${papel}_filial`, dono: coluna, alvo: 'filial_id',
+    tabelaDono: tabela, coluna: 'filial_id', tabelaAlvo: 'filiais',
+    rotulo: `${rotulo} → agência`, doProprio: true,
+  },
+  [`${papel}_segmento`]: {
+    tabela: `vinculos_${papel}_segmento`, dono: coluna, alvo: 'segmento_id',
+    tabelaDono: tabela, coluna: 'segmento_principal_id', tabelaAlvo: 'segmentos',
+    rotulo: `${rotulo} → segmento`, doProprio: true,
+  },
+  [`${papel}_situacao`]: {
+    tabela: `vinculos_${papel}_situacao`, dono: coluna, alvo: 'situacao',
+    tabelaDono: tabela, coluna: 'status', situacao: true,
+    rotulo: `${rotulo}: admissão e desligamento`, doProprio: true,
+  },
+});
+
 export const TIPOS_VINCULO = {
   carteira_grupo: {
     tabela: 'vinculos_carteira_grupo', dono: 'carteira_id', alvo: 'grupo_carteira_id',
     tabelaDono: 'carteiras', coluna: 'grupo_carteira_id', tabelaAlvo: 'grupos_carteira',
     rotulo: 'Carteira → grupo de carteira',
   },
-  grupo_gerente: {
-    tabela: 'vinculos_grupo_gerente', dono: 'grupo_carteira_id', alvo: 'gerente_id',
-    tabelaDono: 'grupos_carteira', coluna: 'gerente_id', tabelaAlvo: 'gerentes',
-    rotulo: 'Grupo de carteira → gerente de negócios',
-  },
   filial_grd: {
     tabela: 'vinculos_filial_grd', dono: 'filial_id', alvo: 'grd_id',
     tabelaDono: 'filiais', coluna: 'grd_id', tabelaAlvo: 'grds',
     rotulo: 'Agência → GRD',
   },
-  gerente_filial: {
-    tabela: 'vinculos_gerente_filial', dono: 'gerente_id', alvo: 'filial_id',
-    tabelaDono: 'gerentes', coluna: 'filial_id', tabelaAlvo: 'filiais',
-    rotulo: 'Gerente de negócios → agência', doProprio: true,
-  },
-  gerente_segmento: {
-    tabela: 'vinculos_gerente_segmento', dono: 'gerente_id', alvo: 'segmento_id',
-    tabelaDono: 'gerentes', coluna: 'segmento_principal_id', tabelaAlvo: 'segmentos',
-    rotulo: 'Gerente de negócios → segmento', doProprio: true,
-  },
-  gerente_situacao: {
-    tabela: 'vinculos_gerente_situacao', dono: 'gerente_id', alvo: 'situacao',
-    tabelaDono: 'gerentes', coluna: 'status', situacao: true,
-    rotulo: 'Gerente de negócios: admissão e desligamento', doProprio: true,
-  },
+  ...Object.assign({}, ...PAPEIS.map(vinculosDoPapel)),
   grd_situacao: {
     tabela: 'vinculos_grd_situacao', dono: 'grd_id', alvo: 'situacao',
     tabelaDono: 'grds', coluna: 'status', situacao: true,
@@ -126,7 +132,7 @@ const NOMES = {
   carteiras: "codigo_carteira || ' · ' || nome",
   grupos_carteira: 'nome',
   segmentos: "codigo || ' · ' || nome",
-  gerentes: "matricula || ' · ' || nome",
+  ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, "matricula || ' · ' || nome"])),
   grds: "matricula || ' · ' || nome",
   filiais: "codigo_filial || ' · ' || nome",
 };

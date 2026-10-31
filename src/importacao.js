@@ -1,6 +1,7 @@
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 import { parseCentavos, parseDecimal } from '../shared/numeros.js';
+import { aceitaNegativo } from '../shared/engine.js';
 
 export const LAYOUTS = {
   metas: {
@@ -103,7 +104,9 @@ const VALIDADORES = {
     if (valor === null) erro('valor_meta_anual', 'Valor numérico inválido.');
     else if (produto) {
       if (produto.unidade_medida === 'QUANTIDADE' && valor % 100 !== 0) erro('valor_meta_anual', 'Produto medido em quantidade: informe um número inteiro.');
-      if (produto.natureza_meta === 'FLUXO_PRODUCAO' && valor < 0) erro('valor_meta_anual', 'Meta de fluxo/produção não pode ser negativa.');
+      if (valor < 0 && !aceitaNegativo(produto)) {
+        erro('valor_meta_anual', 'Meta de fluxo/produção não pode ser negativa (marque "Aceita números negativos" no cadastro do produto).');
+      }
     }
     const etapa = filial && ref.bloqueadas.get(`${ano}|${filial.id}`);
     if (etapa) erro('codigo_filial', `Distribuição da agência ${etapa === 'VALIDADA' ? 'já validada' : 'enviada para validação'} em ${ano}. ${etapa === 'VALIDADA' ? 'Reabra a agência' : 'Peça ao GRD para devolver'} antes de reimportar.`);

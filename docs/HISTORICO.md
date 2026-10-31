@@ -3,6 +3,41 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.7.0 — em desenvolvimento · Assistentes e promotores de negócios; produtos com valores negativos
+
+**Pedidos:**
+1. Cadastrar assistentes de negócios e promotores de negócios, que também respondem por grupos de carteira. Um
+   grupo pode ter ao mesmo tempo um gerente, um assistente e um promotor, e cada pessoa pode ter vários grupos.
+   Cadastros em abas separadas.
+2. Indicadores de Fluxo/Produção podem aceitar número negativo, definido por uma caixa no cadastro do produto
+   ("Aceita números negativos").
+
+Entregue:
+- Abas **Assistentes de Negócio** e **Promotores de Negócio** em Cadastros, com os mesmos campos e movimentos do
+  gerente: agência, segmento principal, admissão, desligamento e readmissão com data, histórico e importação.
+- No grupo de carteira, campos **Assistente de negócios** e **Promotor de negócios** ao lado do gerente, todos
+  opcionais e só da agência do grupo. Cada troca entra no histórico com a data do movimento, e quem ainda
+  responde por grupo não pode ser desligado.
+- Mesa: assistente e promotor aparecem embaixo do nome do grupo, com filtros por assistente e por promotor. A
+  troca de assistente ou promotor não altera a meta do grupo nem desatualiza a sugestão (os ajustes continuam
+  valendo); a Mesa já mostra os atuais. Só a troca de gerente desatualiza, como antes.
+- Exportar para Power BI: quatro bases de histórico para cada papel novo. As bases de realizado e de metas
+  ganharam as colunas `matricula_assistente`, `assistente`, `matricula_promotor` e `promotor`.
+- Produto com a caixa **Aceita números negativos**. Com ela marcada, um produto de Fluxo/Produção aceita meta e
+  valores mensais negativos, na importação e na Mesa. Estoque/Saldo continua aceitando sempre. Sem a caixa, a Mesa
+  passa a recusar mês negativo em Fluxo/Produção, coerente com a meta. A caixa não pode ser desmarcada enquanto
+  houver meta ou distribuição negativa gravada.
+- Esquemas: SQLite versão 4 e MySQL versão 3, com migração automática. Os grupos e produtos existentes ficam sem
+  assistente, sem promotor e sem aceitar negativos.
+
+Decisões:
+- Um papel por coluna no grupo (`gerente_id`, `assistente_id`, `promotor_id`), e não uma tabela de equipe. Isso
+  garante o limite de um por papel e reaproveita o histórico com vigência de cada vínculo. Os três papéis saem da
+  lista `PAPEIS` (`src/entidades.js`), sem código copiado.
+- Assistente e promotor não desatualizam a sugestão (correção pedida pelo usuário: a troca deles não altera a meta
+  do grupo). A sugestão ainda grava os da geração como registro; a Mesa e a base `metas_grupo_mes` usam os atuais.
+- O indicador do Painel continua sendo "grupos sem gerente": assistente e promotor são opcionais.
+
 ## v1.6.1 — em desenvolvimento · Publicação em subpasta e deploy em um comando
 
 **Pedido:** a produção subiu, mas o nome é compartilhado com outros sistemas: a aplicação precisa rodar em uma

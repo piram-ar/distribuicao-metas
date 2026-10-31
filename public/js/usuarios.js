@@ -11,7 +11,7 @@ const RECURSOS = [
   ['Validar (o enviado ou direto a sugestão) / devolver', '✓', '—', '✓', '—'],
   ['Reabrir agência validada', '✓', '✓', '—', '—'],
   ['Metas da Matriz, parâmetros do ciclo e importação de dados', '✓', '✓', '—', '—'],
-  ['Cadastros (agências, GRDs, gerentes, carteiras, grupos, produtos)', '✓', '✓', '—', '—'],
+  ['Cadastros (agências, GRDs, gerentes, assistentes, promotores, carteiras, grupos, produtos)', '✓', '✓', '—', '—'],
   ['Exportar para Power BI', '✓', '✓', '—', '—'],
   ['Usuários, perfis e auditoria', '✓', '—', '—', '—'],
 ];

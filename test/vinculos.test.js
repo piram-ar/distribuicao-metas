@@ -133,7 +133,7 @@ test('gerente de negócios: admissão, troca de agência e segmento e desligamen
   const novo = await cadastros.criar(db, 'gerentes', { matricula: '10999', nome: 'Rafael Novo', filial_id: f1.id, segmento_principal_id: agro.id, vigencia: '01/02/2026' });
   assert.deepEqual(await hist('vinculos_gerente_situacao', novo.id, 'situacao'), [['ATIVO', '2026-02-01', null]]);
   assert.deepEqual(await hist('vinculos_gerente_filial', novo.id, 'filial_id'), [[f1.id, '2026-02-01', null]]);
-  await assert.rejects(cadastros.atualizar(db, 'gerentes', carla.id, { ...carla, filial_id: f2.id, vigencia: '2026-03-01' }), /Transfira os grupos/);
+  await assert.rejects(cadastros.atualizar(db, 'gerentes', carla.id, { ...carla, filial_id: f2.id, vigencia: '2026-03-01' }), /Indique outro responsável nesses grupos/);
   const agroCentro = await grupo(db, 'Agro Centro');
   await cadastros.atualizar(db, 'grupos_carteira', agroCentro.id, { ...agroCentro, gerente_id: novo.id, vigencia: '2026-03-01' });
   await cadastros.atualizar(db, 'gerentes', carla.id, { ...carla, filial_id: f2.id, vigencia: '2026-03-01' });
@@ -185,7 +185,7 @@ test('troca de gerente do grupo fica no histórico e a correção no mesmo dia s
   // Gerente de outra agência não assume o grupo; gerente com grupos não é inativado.
   const diego = await um(db, "SELECT * FROM gerentes WHERE matricula = '20113'");
   await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', g.id, { ...g, gerente_id: diego.id }), /outra agência/);
-  await assert.rejects(cadastros.alterarStatus(db, 'gerentes', bruno.id, 'INATIVO'), /conduz/);
+  await assert.rejects(cadastros.alterarStatus(db, 'gerentes', bruno.id, 'INATIVO'), /responde por 3 grupo/);
   // O histórico aparece nos dois lados: no grupo e na gerente que saiu.
   assert.ok((await historicoVinculos(db, 'grupos_carteira', g.id)).some((l) => l.tipo === 'grupo_gerente' && /Carla/.test(l.relacionado)));
   assert.ok((await historicoVinculos(db, 'gerentes', carla.id)).some((l) => l.relacionado === 'Agro Centro' && l.fim === hoje()));
@@ -286,12 +286,17 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   antigo.close();
 
   const db = await abrirBanco(arquivo);
-  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 3);
+  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 4);
   const g = await um(db, 'SELECT * FROM grupos_carteira WHERE id = 1');
   assert.equal(g.gerente_id, 1); // o gerente mais frequente nas carteiras do grupo
   assert.equal(g.segmento_id, 1); // preenchido pelo segmento único das carteiras
   assert.equal(g.carteira_principal_id, null); // coluna da v1.6, vazia nos grupos que já existiam
   assert.ok((await db.all("SELECT * FROM pragma_foreign_key_list('grupos_carteira')")).some((f) => f.from === 'carteira_principal_id' && f.table === 'carteiras'));
+  // v1.7: assistente e promotor do grupo (vazios nos grupos que já existiam) e produto que aceita negativos (não, por padrão).
+  assert.equal(g.assistente_id, null);
+  assert.equal(g.promotor_id, null);
+  assert.ok((await db.all("SELECT * FROM pragma_foreign_key_list('grupos_carteira')")).some((f) => f.from === 'promotor_id' && f.table === 'promotores'));
+  assert.equal((await um(db, "SELECT dflt_value FROM pragma_table_info('produtos') WHERE name = 'aceita_negativo'")).dflt_value, '0');
   assert.equal((await um(db, 'SELECT filial_id FROM carteiras WHERE id = 3')).filial_id, 1);
   assert.equal((await um(db, 'SELECT porte FROM filiais WHERE id = 1')).porte, null);
   assert.equal((await um(db, 'SELECT COUNT(*) AS n FROM vinculos_carteira_grupo')).n, 3);

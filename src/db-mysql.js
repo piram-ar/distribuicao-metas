@@ -4,10 +4,12 @@
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO } from './db-sqlite.js';
+import { PAPEIS } from './entidades.js';
 
 // Versão do esquema MySQL (independente do user_version do SQLite). 1 = esquema da v1.4.0;
-// 2 = v1.6.0 (carteira principal do grupo; histórico de agência, segmento e situação do gerente e situação do GRD).
-export const VERSAO_ESQUEMA_MYSQL = 2;
+// 2 = v1.6.0 (carteira principal do grupo; histórico de agência, segmento e situação do gerente e situação do GRD);
+// 3 = v1.7.0 (assistentes e promotores de negócios como responsáveis do grupo; produto que aceita negativos).
+export const VERSAO_ESQUEMA_MYSQL = 3;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -18,6 +20,7 @@ const SQL_MODE = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIV
 // Índice único "só do vínculo vigente" (fim IS NULL), que o MySQL não tem: coluna gerada + índice único.
 const TABELA = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci';
 const STATUS = "status VARCHAR(10) NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))";
+const ACEITA_NEGATIVO = 'aceita_negativo TINYINT NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))';
 
 const vinculo = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -51,6 +54,32 @@ const situacao = (tabela, dono, donoRef) => `CREATE TABLE IF NOT EXISTS ${tabela
   KEY ix_dono (${dono}),
   FOREIGN KEY (${dono}) REFERENCES ${donoRef}(id)
 ) ${TABELA}`;
+
+// v1.7: assistentes e promotores de negócios, com a mesma estrutura do gerente.
+const OUTROS_PAPEIS = PAPEIS.filter((p) => p.papel !== 'gerente');
+const pessoa = (tabela) => `CREATE TABLE IF NOT EXISTS ${tabela} (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  matricula VARCHAR(50) NOT NULL,
+  nome VARCHAR(200) NOT NULL,
+  email VARCHAR(254),
+  filial_id INT NOT NULL,
+  segmento_principal_id INT,
+  ${STATUS},
+  UNIQUE KEY matricula (matricula),
+  KEY ix_filial (filial_id),
+  KEY ix_segmento (segmento_principal_id),
+  FOREIGN KEY (filial_id) REFERENCES filiais(id),
+  FOREIGN KEY (segmento_principal_id) REFERENCES segmentos(id)
+) ${TABELA}`;
+
+// Colunas de responsáveis incluídas na v1.7 (nas tabelas novas já vêm no CREATE; nas existentes, o passo 3 de
+// prepararEsquema as acrescenta). As chaves estrangeiras têm nome, para o passo saber se já existem.
+const RESPONSAVEIS_V17 = OUTROS_PAPEIS.flatMap(({ papel, tabela, coluna }) => [
+  { tabela: 'grupos_carteira', coluna, ref: tabela, fk: `fk_grupos_${papel}` },
+  { tabela: 'distribuicao_itens', coluna, ref: tabela, fk: `fk_itens_${papel}` },
+]);
+const colunasResponsaveis = (tabela) => RESPONSAVEIS_V17.filter((r) => r.tabela === tabela)
+  .map((r) => `${r.coluna} INT,\n  KEY ix_${r.coluna} (${r.coluna}),\n  CONSTRAINT ${r.fk} FOREIGN KEY (${r.coluna}) REFERENCES ${r.ref}(id),`).join('\n  ');
 
 // Ordem de criação respeita as chaves estrangeiras (e é a ordem da cópia SQLite → MySQL).
 // Índices únicos compostos têm o nome das colunas separadas por "__" (usado na mensagem de duplicidade).
@@ -97,6 +126,7 @@ export const ESQUEMA_MYSQL = [
   FOREIGN KEY (filial_id) REFERENCES filiais(id),
   FOREIGN KEY (segmento_principal_id) REFERENCES segmentos(id)
 ) ${TABELA}`],
+  ...OUTROS_PAPEIS.map((p) => [p.tabela, pessoa(p.tabela)]),
   ['grupos_carteira', `CREATE TABLE IF NOT EXISTS grupos_carteira (
   id INT AUTO_INCREMENT PRIMARY KEY,
   nome VARCHAR(200) NOT NULL,
@@ -105,6 +135,7 @@ export const ESQUEMA_MYSQL = [
   gerente_id INT,
   ${STATUS},
   carteira_principal_id INT,
+  ${colunasResponsaveis('grupos_carteira')}
   UNIQUE KEY filial_id__nome (filial_id, nome),
   KEY ix_grupos_segmento (segmento_id),
   KEY ix_grupos_gerente (gerente_id),
@@ -137,6 +168,12 @@ export const ESQUEMA_MYSQL = [
   ['vinculos_gerente_filial', vinculo('vinculos_gerente_filial', 'gerente_id', 'gerentes', 'filial_id', 'filiais')],
   ['vinculos_gerente_segmento', vinculo('vinculos_gerente_segmento', 'gerente_id', 'gerentes', 'segmento_id', 'segmentos')],
   ['vinculos_gerente_situacao', situacao('vinculos_gerente_situacao', 'gerente_id', 'gerentes')],
+  ...OUTROS_PAPEIS.flatMap(({ papel, tabela, coluna }) => [
+    [`vinculos_grupo_${papel}`, vinculo(`vinculos_grupo_${papel}`, 'grupo_carteira_id', 'grupos_carteira', coluna, tabela)],
+    [`vinculos_${papel}_filial`, vinculo(`vinculos_${papel}_filial`, coluna, tabela, 'filial_id', 'filiais')],
+    [`vinculos_${papel}_segmento`, vinculo(`vinculos_${papel}_segmento`, coluna, tabela, 'segmento_id', 'segmentos')],
+    [`vinculos_${papel}_situacao`, situacao(`vinculos_${papel}_situacao`, coluna, tabela)],
+  ]),
   ['vinculos_grd_situacao', situacao('vinculos_grd_situacao', 'grd_id', 'grds')],
   ['produtos', `CREATE TABLE IF NOT EXISTS produtos (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -146,6 +183,7 @@ export const ESQUEMA_MYSQL = [
   natureza_meta VARCHAR(20) NOT NULL CHECK (natureza_meta IN ('FLUXO_PRODUCAO', 'ESTOQUE_SALDO')),
   unidade_medida VARCHAR(20) NOT NULL CHECK (unidade_medida IN ('MONETARIO', 'QUANTIDADE', 'PERCENTUAL')),
   ${STATUS},
+  ${ACEITA_NEGATIVO},
   UNIQUE KEY codigo (codigo)
 ) ${TABELA}`],
   ['ciclos', `CREATE TABLE IF NOT EXISTS ciclos (
@@ -227,6 +265,7 @@ export const ESQUEMA_MYSQL = [
   distribuicao_id INT NOT NULL,
   grupo_carteira_id INT NOT NULL,
   gerente_id INT,
+  ${colunasResponsaveis('distribuicao_itens')}
   carteiras_json TEXT NOT NULL DEFAULT ('[]'),
   share_historico DOUBLE NOT NULL,
   share_tamanho DOUBLE NOT NULL,
@@ -466,6 +505,19 @@ async function prepararEsquema(pool, log) {
         }
         if (!(await existe(con, 'table_constraints', "table_name = 'grupos_carteira' AND constraint_name = 'fk_grupos_principal'"))) {
           await con.query('ALTER TABLE grupos_carteira ADD CONSTRAINT fk_grupos_principal FOREIGN KEY (carteira_principal_id) REFERENCES carteiras(id)');
+        }
+        // Versão 3 (v1.7): tabelas de assistentes e promotores (criadas acima), as colunas deles no grupo e no item
+        // da distribuição, e o produto que aceita números negativos. Passos idempotentes.
+        for (const r of RESPONSAVEIS_V17) {
+          if (!(await existe(con, 'columns', `table_name = '${r.tabela}' AND column_name = '${r.coluna}'`))) {
+            await con.query(`ALTER TABLE ${r.tabela} ADD COLUMN ${r.coluna} INT, ADD KEY ix_${r.coluna} (${r.coluna})`);
+          }
+          if (!(await existe(con, 'table_constraints', `table_name = '${r.tabela}' AND constraint_name = '${r.fk}'`))) {
+            await con.query(`ALTER TABLE ${r.tabela} ADD CONSTRAINT ${r.fk} FOREIGN KEY (${r.coluna}) REFERENCES ${r.ref}(id)`);
+          }
+        }
+        if (!(await existe(con, 'columns', "table_name = 'produtos' AND column_name = 'aceita_negativo'"))) {
+          await con.query(`ALTER TABLE produtos ADD COLUMN ${ACEITA_NEGATIVO}`);
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,

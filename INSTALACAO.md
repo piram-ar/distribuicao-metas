@@ -284,9 +284,9 @@ nesta ordem, porque cada cadastro referencia os anteriores. Em cada tela de **Ca
 | 2 | Cadastros → Gerentes Regionais (GRD) | GRDs |
 | 3 | Cadastros → Agências | Agências, porte (I a VI) e GRD |
 | 4 | Cadastros → Produtos e Serviços | Produtos, natureza (fluxo/estoque) e unidade |
-| 5 | Cadastros → Gerentes de Negócio | Gerentes (referenciam agência e segmento) |
+| 5 | Cadastros → Gerentes, Assistentes e Promotores de Negócio | Responsáveis pelos grupos (referenciam agência e segmento) |
 | 6 | Cadastros → Carteiras de Associados | Carteiras ativas da agência (agência e segmento; o grupo pode ficar vazio) |
-| 7 | Cadastros → Grupos de Carteira | Grupos com o gerente de negócios; no formulário, marque as carteiras de cada grupo |
+| 7 | Cadastros → Grupos de Carteira | Grupos com gerente, assistente e promotor (cada um opcional); no formulário, marque as carteiras de cada grupo |
 | 8 | Importação de dados → Histórico de Movimentação | 12 a 24 meses de realizado por carteira |
 | 9 | Importação de dados → Posição Atual da Carteira | Baseline de associados e volume |
 | 10 | Importação de dados → Metas Anuais da Matriz | Cria o ciclo automaticamente |

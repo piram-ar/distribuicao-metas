@@ -1,8 +1,9 @@
-import { ENTIDADES, layoutCadastro } from './entidades.js';
+import { ENTIDADES, PAPEIS, layoutCadastro } from './entidades.js';
 import { ErroNegocio } from './erros.js';
 import { transacao, classificarErroSql } from './db.js';
 import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo, TIPOS_VINCULO } from './vinculos.js';
 import { parseCentavos } from '../shared/numeros.js';
+import { aceitaNegativo } from '../shared/engine.js';
 
 function definicao(nome) {
   const def = ENTIDADES[nome];
@@ -14,6 +15,16 @@ const vazio = (v) => v === undefined || v === null || (typeof v === 'string' && 
 // Mesmos limites das colunas do MySQL (src/db-mysql.js), para os dois bancos recusarem igual.
 const tamanhoMaximo = (campo) => (campo.tipo === 'textarea' ? 5000 : /^(codigo|matricula)/.test(campo.nome) ? 50 : 200);
 const persistidos = (def) => def.campos.filter((c) => !c.virtual);
+
+// Caixa de seleção: formulário (1/0, true/false, "on") e importação (SIM/NAO, S/N, X).
+const VERDADEIROS = new Set(['1', 'TRUE', 'SIM', 'S', 'ON', 'X', 'YES', 'Y']);
+const FALSOS = new Set(['0', 'FALSE', 'NAO', 'NÃO', 'N', 'OFF', 'NO']);
+function lerBooleano(valor) {
+  const t = String(valor).trim().toUpperCase();
+  if (VERDADEIROS.has(t)) return 1;
+  if (FALSOS.has(t)) return 0;
+  return null;
+}
 
 async function normalizarRegistro(db, def, entrada) {
   const registro = {};
@@ -49,6 +60,10 @@ async function normalizarRegistro(db, def, entrada) {
       case 'enum':
         if (!Object.hasOwn(campo.opcoes, valor)) erros.push(`${campo.rotulo}: opção inválida.`);
         break;
+      case 'booleano':
+        valor = lerBooleano(valor);
+        if (valor === null) erros.push(`${campo.rotulo}: use sim ou não.`);
+        break;
       case 'ref':
         valor = Number(valor);
         if (!(await db.get(`SELECT 1 FROM ${campo.ref} WHERE id = ?`, valor))) erros.push(`${campo.rotulo}: registro não encontrado.`);
@@ -63,7 +78,8 @@ async function normalizarRegistro(db, def, entrada) {
 const ativo = async (db, tabela, id) => (await db.get(`SELECT status FROM ${tabela} WHERE id = ?`, id))?.status === 'ATIVO';
 
 // Regras de consistência entre cadastros, além das chaves estrangeiras. `atual` = registro antes da alteração.
-// A hierarquia é agência → segmento → grupo de carteira → carteira; o gerente de negócios atua no grupo.
+// A hierarquia é agência → segmento → grupo de carteira → carteira; os responsáveis (gerente, assistente e promotor
+// de negócios) atuam no grupo.
 const REGRAS = {
   async carteiras(db, reg, atual) {
     if (!reg.grupo_carteira_id) return;
@@ -73,27 +89,37 @@ const REGRAS = {
     if (grupo.status !== 'ATIVO' && atual?.grupo_carteira_id !== grupo.id) throw new ErroNegocio(422, 'O grupo de carteira está inativo.');
   },
   async grupos_carteira(db, reg, atual) {
-    if (reg.gerente_id) {
-      const gerente = await db.get('SELECT * FROM gerentes WHERE id = ?', reg.gerente_id);
-      if (gerente.filial_id !== reg.filial_id) throw new ErroNegocio(422, 'O gerente de negócios pertence a outra agência.');
-      if (gerente.status !== 'ATIVO' && atual?.gerente_id !== gerente.id) throw new ErroNegocio(422, 'O gerente de negócios está inativo.');
+    for (const p of PAPEIS) {
+      if (!reg[p.coluna]) continue;
+      const pessoa = await db.get(`SELECT * FROM ${p.tabela} WHERE id = ?`, reg[p.coluna]);
+      if (pessoa.filial_id !== reg.filial_id) throw new ErroNegocio(422, `O ${p.rotulo.toLowerCase()} pertence a outra agência.`);
+      if (pessoa.status !== 'ATIVO' && atual?.[p.coluna] !== pessoa.id) throw new ErroNegocio(422, `O ${p.rotulo.toLowerCase()} está desligado.`);
     }
     if (!atual) return;
     const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ? AND (filial_id <> ? OR segmento_id <> ?)', atual.id, reg.filial_id, reg.segmento_id);
     if (n) throw new ErroNegocio(422, `O grupo possui ${n} carteira(s) de outra agência ou segmento. Retire-as antes de mudar a agência ou o segmento.`);
   },
-  async gerentes(db, reg, atual) {
+  ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, async (db, reg, atual) => {
     if (!atual) return;
-    const { n } = await db.get('SELECT COUNT(*) AS n FROM grupos_carteira WHERE gerente_id = ? AND filial_id <> ?', atual.id, reg.filial_id);
-    if (n) throw new ErroNegocio(422, `O gerente conduz ${n} grupo(s) de outra agência. Transfira os grupos antes de mudar a agência.`);
-  },
+    const { n } = await db.get(`SELECT COUNT(*) AS n FROM grupos_carteira WHERE ${p.coluna} = ? AND filial_id <> ?`, atual.id, reg.filial_id);
+    if (n) throw new ErroNegocio(422, `O ${p.singular.toLowerCase()} responde por ${n} grupo(s) de outra agência. Indique outro responsável nesses grupos antes de mudar a agência.`);
+  }])),
   async filiais(db, reg, atual) {
     if (reg.grd_id && atual?.grd_id !== reg.grd_id && !(await ativo(db, 'grds', reg.grd_id))) throw new ErroNegocio(422, 'O GRD está inativo.');
   },
   async produtos(db, reg, atual) {
-    if (!atual || (atual.unidade_medida === reg.unidade_medida && atual.natureza_meta === reg.natureza_meta)) return;
-    const { n } = await db.get('SELECT COUNT(*) AS n FROM metas_matriz WHERE produto_id = ?', atual.id);
-    if (n) throw new ErroNegocio(422, 'Unidade e natureza não podem mudar: o produto já possui metas cadastradas.');
+    if (!atual) return;
+    if (atual.unidade_medida !== reg.unidade_medida || atual.natureza_meta !== reg.natureza_meta) {
+      const { n } = await db.get('SELECT COUNT(*) AS n FROM metas_matriz WHERE produto_id = ?', atual.id);
+      if (n) throw new ErroNegocio(422, 'Unidade e natureza não podem mudar: o produto já possui metas cadastradas.');
+    }
+    // Deixar de aceitar negativos (ou passar para Fluxo/Produção) só sem metas ou distribuições negativas gravadas.
+    if (aceitaNegativo(atual) && !aceitaNegativo(reg)) {
+      const { n } = await db.get(`SELECT (SELECT COUNT(*) FROM metas_matriz WHERE produto_id = ? AND valor_meta_anual < 0)
+        + (SELECT COUNT(*) FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id JOIN distribuicoes d ON d.id = i.distribuicao_id
+          WHERE d.produto_id = ? AND (m.valor_ajustado < 0 OR m.valor_sugerido < 0)) AS n`, atual.id, atual.id);
+      if (n) throw new ErroNegocio(422, 'O produto já tem metas ou distribuições com valores negativos: corrija-as antes de desmarcar "Aceita números negativos".');
+    }
   },
 };
 
@@ -103,10 +129,10 @@ const ANTES_DE_INATIVAR = {
     const { n } = await db.get('SELECT COUNT(*) AS n FROM filiais WHERE grd_id = ?', id);
     if (n) throw new ErroNegocio(409, `O GRD ainda gere ${n} agência(s). Transfira as agências para outro GRD (botão "Agências") antes de desligar.`);
   },
-  async gerentes(db, id) {
-    const { n } = await db.get("SELECT COUNT(*) AS n FROM grupos_carteira WHERE gerente_id = ? AND status = 'ATIVO'", id);
-    if (n) throw new ErroNegocio(409, `O gerente conduz ${n} grupo(s) de carteira. Indique o novo gerente em cada grupo antes de desligar.`);
-  },
+  ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, async (db, id) => {
+    const { n } = await db.get(`SELECT COUNT(*) AS n FROM grupos_carteira WHERE ${p.coluna} = ? AND status = 'ATIVO'`, id);
+    if (n) throw new ErroNegocio(409, `O ${p.singular.toLowerCase()} responde por ${n} grupo(s) de carteira. Indique o novo ${p.rotulo.toLowerCase()} em cada grupo (ou deixe o campo vazio) antes de desligar.`);
+  }])),
   async grupos_carteira(db, id) {
     const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?', id);
     if (n) throw new ErroNegocio(409, `O grupo ainda contém ${n} carteira(s). Retire ou transfira as carteiras antes de inativar.`);
@@ -136,8 +162,9 @@ const LISTAGENS = {
     FROM grupos_carteira g ORDER BY g.id`,
   grds: (db) => `SELECT r.*, (SELECT ${db.sql.listar('f.codigo_filial')} FROM (SELECT codigo_filial FROM filiais WHERE grd_id = r.id ORDER BY codigo_filial) f) AS agencias
     FROM grds r ORDER BY r.id`,
-  gerentes: (db) => `SELECT ge.*, (SELECT ${db.sql.listar('g.nome')} FROM (SELECT nome FROM grupos_carteira WHERE gerente_id = ge.id AND status = 'ATIVO' ORDER BY nome) g) AS grupos
-    FROM gerentes ge ORDER BY ge.id`,
+  ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, (db) => `SELECT pe.*, (SELECT ${db.sql.listar('g.nome')}
+    FROM (SELECT nome FROM grupos_carteira WHERE ${p.coluna} = pe.id AND status = 'ATIVO' ORDER BY nome) g) AS grupos
+    FROM ${p.tabela} pe ORDER BY pe.id`])),
 };
 
 export async function listar(db, nome) {
@@ -281,6 +308,10 @@ async function converterCelula(db, campo, valor, linha) {
     case 'moeda': {
       const v = parseCentavos(valor);
       return v === null ? { erro: 'Valor numérico inválido.' } : { valor: v };
+    }
+    case 'booleano': {
+      const v = lerBooleano(valor);
+      return v === null ? { erro: 'Use SIM ou NAO.' } : { valor: v };
     }
     case 'data':
       try { return { valor: lerVigencia(valor) }; } catch (e) { return { erro: e.message }; }

@@ -590,6 +590,7 @@ fieldset.campo legend { padding: 0; margin-bottom: 5px; }
 .lista-carteiras .carteira-principal:has(input:checked) { font-weight: 700; color: var(--acento); }
 .grade .linha-grupo .col-nome { padding-left: 22px; font-weight: 400; line-height: 1.2; }
 .grupo-carteiras { font-family: var(--mono); }
+.grupo-equipe { display: block; color: var(--texto-3); font-size: 12px; }
 .campo small.ajuda, .ajuda-campo { font-weight: 400; color: var(--texto-3); font-size: 12px; }
 
 /* ---------------- Interruptor claro/escuro (tema.js) ---------------- */

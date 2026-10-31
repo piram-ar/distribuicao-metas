@@ -2,14 +2,16 @@ import { get, post, put, patch, del } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarComUnidade, formatarValor, lerPreferencia, gravarPreferencia } from './ui.js';
 import { montarAssistente, baixarCsv, baixarXlsx } from './assistente-importacao.js';
 
-// Cadastros que têm histórico de vínculos (carteira → grupo → gerente; agência → GRD).
-const COM_HISTORICO = new Set(['filiais', 'grds', 'gerentes', 'carteiras', 'grupos_carteira']);
+// Cadastros com histórico de vínculos: os que têm algum campo com vínculo (carteira → grupo → responsáveis,
+// agência → GRD, movimentos de responsáveis e GRDs).
+const temHistorico = (def) => def.campos.some((c) => c.vinculo);
 
-// Opções de referência que dependem de outros campos do formulário (mesma agência/segmento).
+// Opções de referência que dependem de outros campos do formulário (mesma agência/segmento). Os responsáveis do
+// grupo (gerente, assistente e promotor) precisam ser da agência do grupo.
+const mesmaAgencia = (o, f) => o.filial_id === f.filial_id;
 const FILTROS_REF = {
-  grupos_carteira: { gerente_id: (o, f) => o.filial_id === f.filial_id },
+  grupos_carteira: { gerente_id: mesmaAgencia, assistente_id: mesmaAgencia, promotor_id: mesmaAgencia },
   carteiras: { grupo_carteira_id: (o, f) => o.filial_id === f.filial_id && (!o.segmento_id || o.segmento_id === f.segmento_id) },
-  gerentes: {},
 };
 
 const hoje = () => {
@@ -36,7 +38,8 @@ export async function telaCadastros(raiz, ctx, params) {
     <header class="tela-cab">
       <div>
         <h1>Cadastros</h1>
-        <p class="sub">Estrutura da cooperativa: agências → segmentos → grupos de carteira → carteiras. O gerente de negócios atua sobre o grupo.
+        <p class="sub">Estrutura da cooperativa: agências → segmentos → grupos de carteira → carteiras. O grupo tem até três responsáveis:
+          gerente, assistente e promotor de negócios.
           Trocas de vínculo ficam no histórico com a data de vigência. Registros com vínculos não podem ser excluídos — use a inativação.</p>
       </div>
     </header>
@@ -68,6 +71,7 @@ export async function telaCadastros(raiz, ctx, params) {
       case 'enum': return campo.nome === 'status'
         ? `<span class="selo ${v === 'ATIVO' ? 'selo-ok' : ''}">${esc(campo.opcoes[v])}</span>` : esc(campo.opcoes[v] ?? v ?? '');
       case 'moeda': return esc(formatarComUnidade(v, 'MONETARIO'));
+      case 'booleano': return Number(v) === 1 ? '<span class="selo selo-ok">Sim</span>' : '<span class="muted">Não</span>';
       case 'inteiro': return esc(Number(v ?? 0).toLocaleString('pt-BR'));
       default: return v === null || v === undefined || v === '' ? '<span class="muted">—</span>' : esc(v);
     }
@@ -107,7 +111,7 @@ export async function telaCadastros(raiz, ctx, params) {
         <tbody></tbody>
       </table></div>`;
     const tbody = corpo.querySelector('tbody');
-    // Gerentes e GRDs: o status tem histórico (desligamento e readmissão com data).
+    // Responsáveis e GRDs: o status tem histórico (desligamento e readmissão com data).
     const comSituacao = Boolean(def.campos.find((c) => c.nome === 'status')?.vinculo);
     const rotuloStatus = (r) => (r.status === 'ATIVO' ? (comSituacao ? 'Desligar' : 'Inativar') : (comSituacao ? 'Readmitir' : 'Reativar'));
 
@@ -119,7 +123,7 @@ export async function telaCadastros(raiz, ctx, params) {
         ${colunas.map((c) => `<td class="${numerica(c) ? 'num' : ''}">${valorExibido(c, r)}</td>`).join('')}
         <td class="acoes-linha">
           ${s.atual === 'grds' && podeEditar ? `<button class="btn btn-mini" data-acao="agencias" data-id="${r.id}">Agências</button>` : ''}
-          ${COM_HISTORICO.has(s.atual) ? `<button class="btn btn-mini" data-acao="historico" data-id="${r.id}">Histórico</button>` : ''}
+          ${temHistorico(def) ? `<button class="btn btn-mini" data-acao="historico" data-id="${r.id}">Histórico</button>` : ''}
           ${podeEditar ? `<button class="btn btn-mini" data-acao="editar" data-id="${r.id}">Editar</button>
             <button class="btn btn-mini" data-acao="status" data-id="${r.id}">${rotuloStatus(r)}</button>
             <button class="btn btn-mini btn-perigo-texto" data-acao="excluir" data-id="${r.id}">Excluir</button>` : ''}
@@ -175,6 +179,7 @@ export async function telaCadastros(raiz, ctx, params) {
       if (v === null || v === undefined) return '';
       if (campo.tipo === 'ref') return s.refs[campo.ref]?.find((r) => r.id === v)?.[entidades[campo.ref].codigo] ?? '';
       if (campo.tipo === 'moeda') return formatarValor(v, 'MONETARIO');
+      if (campo.tipo === 'booleano') return Number(v) === 1 ? 'SIM' : 'NAO';
       return v;
     };
     return [layout.colunas.map((c) => c.nome), ...s.linhas.map((reg) => def.campos.map((c) => celula(c, reg)))];
@@ -226,6 +231,9 @@ export async function telaCadastros(raiz, ctx, params) {
         return `<label class="campo">${rotulo}<input name="${campo.nome}" inputmode="decimal" value="${esc(v === '' ? '' : formatarValor(v, 'MONETARIO'))}" ${req}></label>`;
       case 'inteiro':
         return `<label class="campo">${rotulo}<input name="${campo.nome}" type="number" min="0" step="1" value="${esc(v)}" ${req}></label>`;
+      case 'booleano':
+        return `<div class="campo campo-largo"><label class="check"><input name="${campo.nome}" type="checkbox" value="1"${Number(v) === 1 ? ' checked' : ''}>
+          ${esc(campo.rotulo)}</label>${campo.ajuda ? `<small class="ajuda">${esc(campo.ajuda)}</small>` : ''}</div>`;
       case 'email':
         return `<label class="campo">${rotulo}<input name="${campo.nome}" type="email" value="${esc(v ?? '')}" ${req}></label>`;
       case 'data':
@@ -236,10 +244,17 @@ export async function telaCadastros(raiz, ctx, params) {
     }
   }
 
+  // Valor de um campo do formulário; a caixa de seleção vale 1 ou 0.
+  function valorDoCampo(form, c) {
+    const el = form.elements[c.nome];
+    if (c.tipo === 'booleano') return el?.checked ? 1 : 0;
+    return el?.value ?? '';
+  }
+
   function lerFormulario(form) {
     const def = entidades[s.atual];
     return Object.fromEntries(def.campos.map((c) => {
-      const v = form.elements[c.nome]?.value ?? '';
+      const v = valorDoCampo(form, c);
       return [c.nome, c.tipo === 'ref' && v !== '' ? Number(v) : v];
     }));
   }
@@ -318,7 +333,7 @@ export async function telaCadastros(raiz, ctx, params) {
         form.querySelector('input, select, textarea')?.focus();
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const dados = Object.fromEntries(def.campos.map((c) => [c.nome, form.elements[c.nome]?.value ?? '']));
+          const dados = Object.fromEntries(def.campos.map((c) => [c.nome, valorDoCampo(form, c)]));
           if (ehGrupo) {
             dados.carteiras = [...form.querySelectorAll('input[name="carteira"]:checked')].map((c) => Number(c.value));
             dados.carteira_principal_id = form.querySelector('input[name="principal"]:checked')?.value ?? '';
@@ -345,12 +360,12 @@ export async function telaCadastros(raiz, ctx, params) {
     });
   }
 
-  // Desligamento ou readmissão de gerente/GRD, com a data do movimento (entra no histórico).
+  // Desligamento ou readmissão de responsável (gerente, assistente, promotor) ou GRD, com a data do movimento.
   function abrirMovimentoDeSituacao(reg, nome, status) {
     const desligar = status === 'INATIVO';
     const def = entidades[s.atual];
-    const aviso = !desligar ? '' : s.atual === 'gerentes'
-      ? 'Antes, indique o novo gerente em cada grupo que esta pessoa conduz (Grupos de Carteira → Editar, com a mesma data).'
+    const aviso = !desligar ? '' : def.papel
+      ? `Antes, indique outro ${def.papel.rotulo.toLowerCase()} (ou deixe vazio) em cada grupo pelo qual esta pessoa responde (Grupos de Carteira → Editar, com a mesma data).`
       : 'Antes, transfira as agências deste GRD para outro (botão "Agências", com a mesma data).';
     modal({
       titulo: `${desligar ? 'Desligar' : 'Readmitir'} ${minusculo(def.singular)} · ${nome}`,

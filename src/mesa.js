@@ -2,11 +2,15 @@ import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 import { pode } from './acesso.js';
 import {
-  calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma,
+  calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma, aceitaNegativo,
 } from '../shared/engine.js';
 import { formatarComUnidade } from '../shared/numeros.js';
+import { PAPEIS } from './entidades.js';
 
 const agora = () => new Date().toISOString();
+// Só a troca de gerente desatualiza a sugestão. Assistente e promotor não mudam a meta do grupo: a Mesa mostra os
+// atuais do grupo, e a sugestão guarda os da geração apenas como registro.
+const naMeta = (papel) => papel === 'gerente';
 
 export async function obterCiclo(db, ano) {
   const ciclo = await db.get('SELECT * FROM ciclos WHERE ano = ?', ano);
@@ -179,8 +183,9 @@ export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId
     for (const [i, g] of grupos.entries()) {
       const s = shares[i];
       const { lastInsertRowid: itemId } = await db.run(`INSERT INTO distribuicao_itens
-        (distribuicao_id, grupo_carteira_id, gerente_id, carteiras_json, share_historico, share_tamanho, share_final, realizado_12m, meta_sugerida_anual)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, distId, g.id, g.gerente_id, JSON.stringify(g.carteiras.map((c) => c.id)),
+        (distribuicao_id, grupo_carteira_id, ${PAPEIS.map((p) => p.coluna).join(', ')}, carteiras_json, share_historico, share_tamanho, share_final,
+          realizado_12m, meta_sugerida_anual)
+        VALUES (?, ?, ${PAPEIS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?)`, distId, g.id, ...PAPEIS.map((p) => g[p.coluna]), JSON.stringify(g.carteiras.map((c) => c.id)),
       s.H, s.P, s.S, realizado12m.get(g.id) || 0, sugestao[i].anual);
       sugestao[i].meses.forEach((v, m) => meses.push([itemId, m + 1, v, v]));
     }
@@ -191,12 +196,13 @@ export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId
 }
 
 async function itensComMeses(db, distId) {
-  const itens = await db.all(`SELECT i.*, g.nome AS grupo_nome, g.gerente_id AS gerente_atual_id,
-      ge.nome AS gerente_nome, ge.matricula AS gerente_matricula
+  // Gerente gravado na geração (p_gerente); assistente e promotor atuais do grupo. <papel>_atual_id = atual do grupo.
+  const itens = await db.all(`SELECT i.*, g.nome AS grupo_nome,
+      ${PAPEIS.map(({ papel, coluna }) => `g.${coluna} AS ${papel}_atual_id, p_${papel}.nome AS ${papel}_nome, p_${papel}.matricula AS ${papel}_matricula`).join(',\n      ')}
     FROM distribuicao_itens i
     JOIN grupos_carteira g ON g.id = i.grupo_carteira_id
-    LEFT JOIN gerentes ge ON ge.id = i.gerente_id
-    WHERE i.distribuicao_id = ? ORDER BY ge.nome IS NULL, ge.nome, g.nome`, distId);
+    ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN ${tabela} p_${papel} ON p_${papel}.id = ${naMeta(papel) ? 'i' : 'g'}.${coluna}`).join('\n    ')}
+    WHERE i.distribuicao_id = ? ORDER BY p_gerente.nome IS NULL, p_gerente.nome, g.nome`, distId);
   const meses = await db.all(`SELECT m.* FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id
     WHERE i.distribuicao_id = ?`, distId);
   const porItem = new Map(itens.map((i) => [i.id, { sugeridos: new Array(12).fill(0), ajustados: new Array(12).fill(0) }]));
@@ -224,8 +230,12 @@ async function motivosDesatualizacao(db, dist, itens, meta, unidade) {
     if (g && ordenar(g.carteiras.map((c) => c.id)) !== ordenar(item.carteiras)) recompostos++;
   }
   if (recompostos) motivos.push(`${recompostos} grupo(s) tiveram carteiras incluídas ou retiradas após a geração.`);
-  const trocas = itens.filter((i) => atuais.has(i.grupo_carteira_id) && i.gerente_atual_id !== i.gerente_id).length;
-  if (trocas) motivos.push(`${trocas} grupo(s) mudaram de gerente de negócios após a geração.`);
+  let trocas = 0;
+  for (const { papel, coluna, rotulo } of PAPEIS.filter((p) => naMeta(p.papel))) {
+    const n = itens.filter((i) => atuais.has(i.grupo_carteira_id) && (i[`${papel}_atual_id`] ?? null) !== (i[coluna] ?? null)).length;
+    if (n) motivos.push(`${n} grupo(s) mudaram de ${rotulo.toLowerCase()} após a geração.`);
+    trocas += n;
+  }
   if (meta && meta.valor_meta_anual !== dist.meta_anual_base) {
     motivos.push(`A meta da Matriz mudou de ${formatarComUnidade(dist.meta_anual_base, unidade)} para ${formatarComUnidade(meta.valor_meta_anual, unidade)} após a geração.`);
   }
@@ -263,9 +273,9 @@ export async function carregarDistribuicao(db, ano, filialId, segmentoId, produt
       grupo_id: i.grupo_carteira_id,
       grupo_nome: i.grupo_nome,
       carteiras: i.carteiras.map((id) => codigos.get(id)).filter(Boolean),
-      gerente_id: i.gerente_id,
-      gerente_nome: i.gerente_nome,
-      gerente_matricula: i.gerente_matricula,
+      ...Object.fromEntries(PAPEIS.flatMap(({ papel, coluna }) => [
+        [coluna, naMeta(papel) ? i[coluna] : i[`${papel}_atual_id`]], [`${papel}_nome`, i[`${papel}_nome`]], [`${papel}_matricula`, i[`${papel}_matricula`]],
+      ])),
       share_historico: i.share_historico,
       share_tamanho: i.share_tamanho,
       share_final: i.share_final,
@@ -292,6 +302,7 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
   const ciclo = await obterCiclo(db, dist.ano_ciclo);
   const produto = await db.get('SELECT * FROM produtos WHERE id = ?', dist.produto_id);
   const passo = passoDaUnidade(produto.unidade_medida);
+  const negativos = aceitaNegativo(produto);
   const itens = new Map((await itensComMeses(db, distId)).map((i) => [i.grupo_carteira_id, i]));
 
   const violacoes = [];
@@ -303,6 +314,9 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
       throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: informe 12 valores mensais inteiros (escala ×100).`);
     }
     if (meses.some((v) => v % passo !== 0)) throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: produto medido em quantidade aceita apenas unidades inteiras.`);
+    if (!negativos && meses.some((v) => v < 0)) {
+      throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: o produto não aceita valores negativos (opção "Aceita números negativos" no cadastro do produto).`);
+    }
     const anual = soma(meses);
     if (violaLimite(anual, item.meta_sugerida_anual, ciclo.percentual_max_variacao_gn_bp)) {
       violacoes.push({ grupo: item.grupo_nome, sugerido: item.meta_sugerida_anual, ajustado: anual });

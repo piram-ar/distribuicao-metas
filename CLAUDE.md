@@ -12,8 +12,9 @@ Aplicação web para cooperativas de crédito. A Matriz define metas anuais por 
 GRD (Gerente Regional de Desenvolvimento) valida. Motor de sugestão baseado em histórico e tamanho, com alçada.
 
 Hierarquia que deve ser sempre respeitada: **cooperativa → agências → segmentos → grupos de carteira →
-carteiras → associados → produtos**. O gerente de negócios atua sobre grupos de carteira; a distribuição da meta
-e o acompanhamento dos resultados são sempre no nível do grupo. No código e no banco a agência ainda se chama
+carteiras → associados → produtos**. Os responsáveis (gerente, assistente e promotor de negócios; desde a v1.7)
+atuam sobre grupos de carteira; a distribuição da meta e o acompanhamento dos resultados são sempre no nível do
+grupo. No código e no banco a agência ainda se chama
 `filial` (`filiais`, `filial_id`, `codigo_filial`); na interface o termo é **agência**.
 
 Destino de produção (desde a v1.3): servidor **Rocky Linux 9.4** com **Apache** como proxy reverso HTTPS, serviço
@@ -66,9 +67,12 @@ usuário (a SPA não recarrega só com mudança de hash).
 - **Mesmo motor nos dois lados:** `shared/engine.js` e `shared/numeros.js` rodam no navegador (validação em
   tempo real) e no servidor (revalidação ao salvar, enviar e validar). Regra de cálculo nova vai em `shared/`.
 - **Integridade referencial:** exclusão com vínculos é bloqueada; use a inativação lógica.
-- **Vínculos têm histórico:** toda troca carteira → grupo, grupo → gerente e agência → GRD passa por
-  `registrarVinculo` (`src/vinculos.js`). Nunca altere `carteiras.grupo_carteira_id`, `grupos_carteira.gerente_id`
-  ou `filiais.grd_id` direto em SQL fora dela.
+- **Vínculos têm histórico:** toda troca carteira → grupo, grupo → responsável e agência → GRD passa por
+  `registrarVinculo` (`src/vinculos.js`). Nunca altere `carteiras.grupo_carteira_id`, `grupos_carteira.gerente_id`,
+  `assistente_id`, `promotor_id` ou `filiais.grd_id` direto em SQL fora dela.
+- **Papéis de responsável vêm de `PAPEIS`** (`src/entidades.js`): os cadastros, os tipos de vínculo, as tabelas
+  novas dos dois bancos, as regras de `src/cadastros.js`, a Mesa e a exportação são gerados dessa lista. Papel novo
+  entra nela (e numa migração), não copiando código de gerente.
 - **O servidor é a autoridade de acesso.** Toda rota declara a permissão em `src/api.js` e a etapa do fluxo é
   conferida em `exigirEdicao` (`src/mesa.js`); a interface só esconde o que o perfil não pode usar.
 - **Cores só por variáveis CSS** (`public/styles.css`): o tema escuro redefine os tokens em
@@ -121,9 +125,9 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 3); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
+  (`VERSAO_ESQUEMA`, hoje 4); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
   reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 2); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 3); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -160,6 +164,18 @@ usuário (a SPA não recarrega só com mudança de hash).
   desligamento/readmissão = botão de status com a data (`alterarStatus` com `vigencia`). Esses históricos são
   `doProprio`: saem junto quando o cadastro é excluído (os demais vínculos continuam bloqueando a exclusão).
   Os registros que já existiam receberam o histórico inicial desde 2000-01-01 (`HISTORICO_INICIAL_V16`).
+- Responsáveis do grupo (v1.7): até um gerente, um assistente e um promotor ao mesmo tempo, todos opcionais e da
+  agência do grupo; cada pessoa pode ter vários grupos. Assistentes e promotores têm tabelas próprias com os mesmos
+  campos e movimentos do gerente (`<papel>_filial`, `<papel>_segmento`, `<papel>_situacao`, `grupo_<papel>`). As
+  tabelas do gerente continuam escritas por extenso nos esquemas; as dos outros papéis são geradas. Desligar quem
+  ainda responde por grupo ativo é bloqueado. A sugestão grava os três (`distribuicao_itens`), mas só a troca de
+  gerente a marca como desatualizada (`naMeta` em `src/mesa.js`): assistente e promotor não mudam a meta do grupo, e a
+  Mesa e a base `metas_grupo_mes` mostram os atuais do grupo. A Mesa agrupa pelo gerente e filtra por qualquer papel. O Painel só cobra
+  o gerente (assistente e promotor são opcionais).
+- Valores negativos (v1.7): `aceitaNegativo(produto)` em `shared/engine.js`. Estoque/Saldo sempre aceita;
+  Fluxo/Produção só com `produtos.aceita_negativo = 1` (caixa no cadastro; na importação, SIM/NAO). Vale na
+  importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
+  distribuição negativa gravada. O motor reparte total negativo (`largestRemainder` com sinal, sem `-0`).
 - Painel: `GET /api/painel/estrutura` (`pendenciasEstrutura`) devolve carteiras ativas sem grupo, grupos ativos
   sem gerente e grupos sem principal, no escopo de agências do usuário.
 - `distribuicao_itens` guarda o gerente e a composição (`carteiras_json`) da geração; mudanças de grupo,
@@ -167,8 +183,9 @@ usuário (a SPA não recarrega só com mudança de hash).
 - Fluxo por agência e ciclo (`fluxo_filial` + `fluxo_eventos`): RASCUNHO → ENVIADA (agência) → VALIDADA (GRD);
   DEVOLVER (GRD, motivo obrigatório) volta para RASCUNHO; REABRIR (planejamento) volta VALIDADA para RASCUNHO.
   Sem linha em `fluxo_filial` = RASCUNHO. O GRD pode validar direto um rascunho. Enviar exige agência com GRD.
-- Para análise no tempo, o realizado (importado por carteira) é atribuído ao grupo e ao gerente vigentes no
-  último dia de cada mês (`src/exportacao.js`). Vigência: início inclusivo, fim exclusivo, sem data futura; troca
+- Para análise no tempo, o realizado (importado por carteira) é atribuído ao grupo e aos responsáveis vigentes no
+  último dia de cada mês (`src/exportacao.js`). As bases do gerente mantêm nomes e colunas anteriores à v1.7; as
+  dos outros papéis seguem o mesmo padrão (`vinculos_grupo_<papel>`, `situacao_<tabela>`, `matricula_<papel>`). Vigência: início inclusivo, fim exclusivo, sem data futura; troca
   no mesmo dia do início do vínculo atual o substitui (correção).
 
 ### Acesso
@@ -279,8 +296,10 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 - O `instalar.sh` não rodou num Rocky Linux real (validados: sintaxe bash, conteúdo e permissões do pacote, e a
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
-- MySQL validado com um 8.0.46 local (Windows, portátil): a suíte completa, as mensagens de conexão e TLS, a cópia
-  SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da cooperativa.
+- MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
+  TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
+  cooperativa. **A v1.7.0 (esquema MySQL 3) não rodou num MySQL**: o MySQL portátil não estava mais na máquina.
+  Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; com muitas agências e latência alta até o MySQL, pode ficar lento.
 

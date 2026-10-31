@@ -4,11 +4,45 @@ import { DatabaseSync } from 'node:sqlite';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PAPEIS } from './entidades.js';
 
 // Versão do esquema gravada em PRAGMA user_version. 2 = v1.2.0 (distribuição por grupo de carteira,
 // GRD, histórico de vínculos e fluxo de validação); 3 = v1.6.0 (carteira principal do grupo e histórico de
-// agência, segmento e situação do gerente e da situação do GRD).
-export const VERSAO_ESQUEMA = 3;
+// agência, segmento e situação do gerente e da situação do GRD); 4 = v1.7.0 (assistentes e promotores de
+// negócios como responsáveis do grupo, e produto que aceita números negativos).
+export const VERSAO_ESQUEMA = 4;
+
+// Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
+const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
+  id             INTEGER PRIMARY KEY,
+  ${dono} INTEGER NOT NULL REFERENCES ${donoRef}(id) ON DELETE RESTRICT,
+  ${alvoRef ? `${alvo} INTEGER NOT NULL REFERENCES ${alvoRef}(id) ON DELETE RESTRICT` : `${alvo} TEXT NOT NULL CHECK (${alvo} IN ('ATIVO', 'INATIVO'))`},
+  inicio         TEXT NOT NULL,
+  fim            TEXT,
+  registrado_em  TEXT NOT NULL,
+  registrado_por TEXT,
+  CHECK (fim IS NULL OR fim > inicio)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_${tabela}_vigente ON ${tabela}(${dono}) WHERE fim IS NULL;
+${alvoRef ? `CREATE INDEX IF NOT EXISTS ix_${tabela}_alvo ON ${tabela}(${alvo});` : ''}`;
+
+// v1.7: assistentes e promotores de negócios, com a mesma estrutura e os mesmos movimentos do gerente (cujas
+// tabelas, anteriores, continuam escritas por extenso no SCHEMA).
+const PESSOAS_V17 = PAPEIS.filter((p) => p.papel !== 'gerente').map(({ papel, tabela, coluna }) => `
+CREATE TABLE IF NOT EXISTS ${tabela} (
+  id                    INTEGER PRIMARY KEY,
+  matricula             TEXT NOT NULL UNIQUE,
+  nome                  TEXT NOT NULL,
+  email                 TEXT,
+  filial_id             INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
+  segmento_principal_id INTEGER REFERENCES segmentos(id) ON DELETE RESTRICT,
+  status                TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
+);
+CREATE INDEX IF NOT EXISTS ix_${tabela}_filial ON ${tabela}(filial_id);
+${historico(`vinculos_grupo_${papel}`, 'grupo_carteira_id', 'grupos_carteira', coluna, tabela)}
+${historico(`vinculos_${papel}_filial`, coluna, tabela, 'filial_id', 'filiais')}
+${historico(`vinculos_${papel}_segmento`, coluna, tabela, 'segmento_id', 'segmentos')}
+${historico(`vinculos_${papel}_situacao`, coluna, tabela, 'situacao', null)}`).join('\n');
 
 // Valores monetários e quantidades: INTEGER escalado por 100 (ver shared/numeros.js).
 // Percentuais de parâmetro: INTEGER em basis points (1500 = 15,00%).
@@ -64,6 +98,9 @@ CREATE TABLE IF NOT EXISTS grupos_carteira (
   status      TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
   -- Uma das carteiras do grupo (no máximo uma); a aplicação garante que ela pertence ao grupo.
   carteira_principal_id INTEGER REFERENCES carteiras(id) ON DELETE RESTRICT,
+  -- v1.7: os outros responsáveis do grupo, além do gerente.
+  assistente_id INTEGER REFERENCES assistentes(id) ON DELETE RESTRICT,
+  promotor_id   INTEGER REFERENCES promotores(id) ON DELETE RESTRICT,
   UNIQUE (filial_id, nome)
 );
 CREATE INDEX IF NOT EXISTS ix_grupos_segmento ON grupos_carteira(segmento_id);
@@ -184,7 +221,8 @@ CREATE TABLE IF NOT EXISTS produtos (
   familia_produto TEXT NOT NULL CHECK (familia_produto IN ('CREDITO', 'CAPTACAO', 'SEGUROS', 'CONSORCIOS', 'CARTOES', 'OUTROS')),
   natureza_meta   TEXT NOT NULL CHECK (natureza_meta IN ('FLUXO_PRODUCAO', 'ESTOQUE_SALDO')),
   unidade_medida  TEXT NOT NULL CHECK (unidade_medida IN ('MONETARIO', 'QUANTIDADE', 'PERCENTUAL')),
-  status          TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
+  status          TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
+  aceita_negativo INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS ciclos (
@@ -259,6 +297,8 @@ CREATE TABLE IF NOT EXISTS distribuicao_itens (
   distribuicao_id     INTEGER NOT NULL REFERENCES distribuicoes(id) ON DELETE CASCADE,
   grupo_carteira_id   INTEGER NOT NULL REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
   gerente_id          INTEGER REFERENCES gerentes(id) ON DELETE RESTRICT,
+  assistente_id       INTEGER REFERENCES assistentes(id) ON DELETE RESTRICT,
+  promotor_id         INTEGER REFERENCES promotores(id) ON DELETE RESTRICT,
   carteiras_json      TEXT NOT NULL DEFAULT '[]',
   share_historico     REAL NOT NULL,
   share_tamanho       REAL NOT NULL,
@@ -363,12 +403,18 @@ CREATE TABLE IF NOT EXISTS auditoria (
   ip      TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_auditoria_em ON auditoria(em);
+${PESSOAS_V17}
 `;
 
 // Colunas incluídas depois da criação das tabelas (1.1.0: usuário da carga; 1.3.0: login local com senha;
-// 1.6.0: carteira principal do grupo).
+// 1.6.0: carteira principal do grupo; 1.7.0: assistente e promotor do grupo, produto que aceita negativos).
 const COLUNAS_NOVAS = [
   ['grupos_carteira', 'carteira_principal_id', 'INTEGER REFERENCES carteiras(id) ON DELETE RESTRICT'],
+  ['grupos_carteira', 'assistente_id', 'INTEGER REFERENCES assistentes(id) ON DELETE RESTRICT'],
+  ['grupos_carteira', 'promotor_id', 'INTEGER REFERENCES promotores(id) ON DELETE RESTRICT'],
+  ['distribuicao_itens', 'assistente_id', 'INTEGER REFERENCES assistentes(id) ON DELETE RESTRICT'],
+  ['distribuicao_itens', 'promotor_id', 'INTEGER REFERENCES promotores(id) ON DELETE RESTRICT'],
+  ['produtos', 'aceita_negativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))'],
   ['import_logs', 'usuario', 'TEXT'],
   ['usuarios', 'senha_hash', 'TEXT'],
   ['usuarios', 'senha_temporaria', 'INTEGER NOT NULL DEFAULT 0'],
@@ -595,6 +641,9 @@ export function abrirSqlite(arquivo) {
   con.exec('PRAGMA foreign_keys = ON;');
   con.exec(SCHEMA);
   migrarColunas(con);
+  // Índices das colunas de COLUNAS_NOVAS: só depois de elas existirem num banco antigo.
+  con.exec(`CREATE INDEX IF NOT EXISTS ix_grupos_assistente ON grupos_carteira(assistente_id);
+    CREATE INDEX IF NOT EXISTS ix_grupos_promotor ON grupos_carteira(promotor_id);`);
   if (con.prepare('PRAGMA user_version').get().user_version < 3) {
     const ts = new Date().toISOString();
     for (const sql of HISTORICO_INICIAL_V16) con.prepare(sql).run(INICIO_DESCONHECIDO, ts);

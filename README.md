@@ -5,7 +5,8 @@ agência distribuí-las mês a mês entre os **grupos de carteira** (Bottom-Up),
 de Desenvolvimento (GRD), apoiada por um motor de sugestão baseado em histórico e tamanho.
 
 Hierarquia: **cooperativa → agências → segmentos → grupos de carteira → carteiras → associados → produtos**.
-O gerente de negócios atua sobre grupos de carteira; a meta é distribuída e acompanhada sempre no nível do grupo.
+Os responsáveis (gerente, assistente e promotor de negócios) atuam sobre grupos de carteira; a meta é distribuída e
+acompanhada sempre no nível do grupo.
 
 ## Como executar
 
@@ -95,7 +96,9 @@ O pacote para Windows Server (`npm run empacotar`, com login pelo Entra ID) cont
 **Precisão decimal:** todo valor é um inteiro escalado por 100 (centavos; centésimos de unidade). Os pesos (shares,
 sazonalidade) são floats que só definem proporções — as somas fecham sempre pelo método dos maiores restos
 (Largest Remainder) em inteiros. A comparação de alçada usa aritmética inteira exata (`BigInt`).
-Produtos medidos em quantidade só aceitam unidades inteiras.
+Produtos medidos em quantidade só aceitam unidades inteiras. Valores negativos: produtos de Estoque/Saldo sempre
+aceitam; de Fluxo/Produção, só com **Aceita números negativos** marcado no cadastro do produto (ex.: captação
+líquida). A regra vale na importação de metas e na Mesa.
 
 **Mesmo motor nos dois lados:** a Mesa importa `shared/engine.js` no navegador para validar em tempo real; o
 servidor revalida com o mesmo código ao salvar, enviar e validar.
@@ -129,20 +132,23 @@ A "Memória de cálculo" na Mesa mostra $H_g$, $P_g$, $S_g$, $W_m$, as carteiras
 - **Fluxo da agência no ciclo:** *Rascunho* (agência distribui; o GRD também pode ajustar) → *Enviada* (só o GRD
   ajusta, valida ou devolve com motivo) → *Validada* (bloqueia edição, regeração e reimportação de metas até o
   planejamento reabrir). O GRD pode validar direto um rascunho — inclusive a sugestão do modelo sem ajustes.
-- Exclusões com vínculos são bloqueadas; use a inativação. GRD com agências, gerente com grupos e grupo com
-  carteiras não podem ser inativados antes de transferir os vínculos.
+- Exclusões com vínculos são bloqueadas; use a inativação. GRD com agências, responsável (gerente, assistente ou
+  promotor) com grupos e grupo com carteiras não podem ser inativados antes de transferir os vínculos.
 
 ## Vínculos e histórico
 
-As trocas **carteira → grupo**, **grupo → gerente de negócios** e **agência → GRD** são registradas com data de
-vigência (início inclusivo, fim exclusivo), informada no formulário ou na coluna `data_vigencia` da importação.
+As trocas **carteira → grupo**, **grupo → responsáveis** e **agência → GRD** são registradas com data de vigência
+(início inclusivo, fim exclusivo), informada no formulário ou na coluna `data_vigencia` da importação. O grupo
+tem até três responsáveis ao mesmo tempo, um de cada papel: **gerente**, **assistente** e **promotor de negócios**,
+cada papel com cadastro próprio (aba em Cadastros). Uma pessoa pode responder por vários grupos. Os movimentos das
+pessoas (agência, segmento, admissão e desligamento) também têm histórico.
 O grupo de carteira tem, no formulário, a seleção das carteiras ativas da agência e do segmento: marcar uma
 carteira de outro grupo a transfere; desmarcar retira do grupo. O GRD tem o botão **Agências**, usado na
 promoção ou no desligamento. Cada cadastro mostra o seu **Histórico** de vínculos.
 
 **Exportar para Power BI** gera (XLSX ou CSV) as bases de vínculos com vigência, o realizado mensal por grupo
-(atribuído ao grupo e ao gerente vigentes no último dia de cada mês) e as metas mensais por grupo — para
-analisar o desempenho do grupo independente do gerente e a trajetória de cada gerente pelos grupos e carteiras.
+(atribuído ao grupo e aos responsáveis vigentes no último dia de cada mês) e as metas mensais por grupo — para
+analisar o desempenho do grupo independente dos responsáveis e a trajetória de cada pessoa pelos grupos e carteiras.
 
 ## Importação
 
@@ -165,6 +171,7 @@ Cada tela de cadastro tem o botão **Importar CSV/XLSX**, com o mesmo assistente
 - **Registros atuais** (XLSX ou CSV) já no layout de importação, para editar em massa e reimportar.
 
 Referências a outros cadastros vão pelo código (`codigo_filial`, `codigo_segmento`, `matricula_gerente`,
+`matricula_assistente`, `matricula_promotor`,
 `matricula_grd`, `grupo_carteira` pelo nome — desambiguado pela agência da linha) e enums aceitam o código ou o
 rótulo (`PORTE_III` ou `Porte III`). A linha **inclui** um registro novo ou **atualiza** o existente pela chave
 natural (código; para grupos, agência + nome). Em atualizações, colunas não mapeadas ou células vazias mantêm o
@@ -175,7 +182,7 @@ da carga real.
 ## Dados de exemplo
 
 2 agências sob o mesmo GRD (e um segundo GRD sem agências), 3 segmentos (PF Varejo, PJ Micro, Agronegócio),
-5 gerentes, 8 grupos, 15 carteiras (uma ainda sem grupo), 4 produtos (Crédito Pessoal, RDC — estoque, Seguro de
+5 gerentes, 2 assistentes, 2 promotores, 8 grupos, 15 carteiras (uma ainda sem grupo), 4 produtos (Crédito Pessoal, RDC — estoque, Seguro de
 Vida — quantidade, Consórcio Auto), 24 meses de histórico (out/2024–set/2026), posição em 30/09/2026 e metas da
 Matriz do ciclo 2027. O botão "Recarregar dados de exemplo" no Painel restaura esse estado.
 

@@ -8,6 +8,7 @@
 //  - `calculadas`: colunas só de leitura devolvidas pela listagem.
 //  - `formulario: false`: o formulário não desenha o campo; ele tem controle próprio (ex.: a carteira
 //    principal é marcada na lista de carteiras do grupo).
+//  - tipo `booleano`: caixa de seleção, gravada como 0/1 (na importação: SIM/NAO).
 
 const STATUS = {
   nome: 'status', rotulo: 'Status', tipo: 'enum', padrao: 'ATIVO', exemplo: 'ATIVO',
@@ -21,6 +22,46 @@ const VIGENCIA = {
 };
 // Status com histórico: a inativação é o desligamento e a reativação, a readmissão, na data do movimento.
 const SITUACAO = (vinculo) => ({ ...STATUS, rotulo: 'Situação', opcoes: { ATIVO: 'Ativo', INATIVO: 'Desligado' }, vinculo });
+
+// Responsáveis pelo grupo de carteira (v1.7). O grupo tem no máximo um de cada papel ao mesmo tempo, e cada
+// pessoa pode responder por vários grupos. Cada papel tem cadastro próprio, com os mesmos campos e movimentos
+// (agência, segmento principal, admissão e desligamento), e o vínculo com o grupo tem histórico. Os cadastros, os
+// tipos de vínculo (src/vinculos.js), as tabelas (src/db-*.js), a Mesa e a exportação saem desta lista.
+export const PAPEIS = [
+  {
+    papel: 'gerente', tabela: 'gerentes', coluna: 'gerente_id', rotulo: 'Gerente de negócios',
+    titulo: 'Gerentes de Negócio', singular: 'Gerente', exemplo: ['10612', 'Fernanda Lima', 'fernanda.lima', '10234'],
+  },
+  {
+    papel: 'assistente', tabela: 'assistentes', coluna: 'assistente_id', rotulo: 'Assistente de negócios',
+    titulo: 'Assistentes de Negócio', singular: 'Assistente', exemplo: ['20418', 'Bruna Alves', 'bruna.alves', '20418'],
+  },
+  {
+    papel: 'promotor', tabela: 'promotores', coluna: 'promotor_id', rotulo: 'Promotor de negócios',
+    titulo: 'Promotores de Negócio', singular: 'Promotor', exemplo: ['40127', 'Caio Mendes', 'caio.mendes', '40127'],
+  },
+];
+
+// Cadastro de uma pessoa de negócio (gerente, assistente ou promotor).
+const pessoaDeNegocio = ({ papel, coluna, rotulo, titulo, singular, exemplo: [matricula, nome, email] }) => ({
+  titulo, singular, genero: 'o', rotulo: ['matricula', 'nome'],
+  codigo: 'matricula', chave: ['matricula'],
+  vinculos: 'grupos de carteira ou distribuições de metas',
+  calculadas: [{ nome: 'grupos', rotulo: 'Grupos atuais' }],
+  papel: { coluna, rotulo },
+  campos: [
+    { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: matricula },
+    { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: nome },
+    { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: `${email}@coop.exemplo` },
+    { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101', vinculo: `${papel}_filial` },
+    {
+      nome: 'segmento_principal_id', rotulo: 'Segmento principal', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento_principal',
+      exemplo: 'PF-VAR', vinculo: `${papel}_segmento`,
+    },
+    SITUACAO(`${papel}_situacao`),
+    VIGENCIA,
+  ],
+});
 
 export const PORTES = {
   PORTE_I: 'Porte I', PORTE_II: 'Porte II', PORTE_III: 'Porte III',
@@ -66,24 +107,7 @@ export const ENTIDADES = {
       STATUS,
     ],
   },
-  gerentes: {
-    titulo: 'Gerentes de Negócio', singular: 'Gerente', genero: 'o', rotulo: ['matricula', 'nome'],
-    codigo: 'matricula', chave: ['matricula'],
-    vinculos: 'grupos de carteira ou distribuições de metas',
-    calculadas: [{ nome: 'grupos', rotulo: 'Grupos atuais' }],
-    campos: [
-      { nome: 'matricula', rotulo: 'Matrícula', tipo: 'texto', obrigatorio: true, exemplo: '10612' },
-      { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Fernanda Lima' },
-      { nome: 'email', rotulo: 'E-mail', tipo: 'email', exemplo: 'fernanda.lima@coop.exemplo' },
-      { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101', vinculo: 'gerente_filial' },
-      {
-        nome: 'segmento_principal_id', rotulo: 'Segmento principal', tipo: 'ref', ref: 'segmentos', coluna: 'codigo_segmento_principal',
-        exemplo: 'PF-VAR', vinculo: 'gerente_segmento',
-      },
-      SITUACAO('gerente_situacao'),
-      VIGENCIA,
-    ],
-  },
+  ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, pessoaDeNegocio(p)])),
   carteiras: {
     titulo: 'Carteiras de Associados', singular: 'Carteira', genero: 'a', rotulo: ['codigo_carteira', 'nome'],
     codigo: 'codigo_carteira', chave: ['codigo_carteira'],
@@ -112,7 +136,9 @@ export const ENTIDADES = {
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'Varejo Bairros Centro' },
       { nome: 'filial_id', rotulo: 'Agência', tipo: 'ref', ref: 'filiais', obrigatorio: true, coluna: 'codigo_filial', exemplo: '0101' },
       { nome: 'segmento_id', rotulo: 'Segmento', tipo: 'ref', ref: 'segmentos', obrigatorio: true, coluna: 'codigo_segmento', exemplo: 'PF-VAR' },
-      { nome: 'gerente_id', rotulo: 'Gerente de negócios', tipo: 'ref', ref: 'gerentes', coluna: 'matricula_gerente', exemplo: '10234', vinculo: 'grupo_gerente' },
+      ...PAPEIS.map((p) => ({
+        nome: p.coluna, rotulo: p.rotulo, tipo: 'ref', ref: p.tabela, coluna: `matricula_${p.papel}`, exemplo: p.exemplo[3], vinculo: `grupo_${p.papel}`,
+      })),
       {
         nome: 'carteira_principal_id', rotulo: 'Carteira principal', tipo: 'ref', ref: 'carteiras', coluna: 'codigo_carteira_principal',
         exemplo: 'C0101-01', formulario: false, ajuda: 'Obrigatória quando o grupo tem carteiras.',
@@ -140,6 +166,10 @@ export const ENTIDADES = {
         nome: 'unidade_medida', rotulo: 'Unidade', tipo: 'enum', obrigatorio: true, exemplo: 'QUANTIDADE',
         opcoes: { MONETARIO: 'Monetário (R$)', QUANTIDADE: 'Quantidade', PERCENTUAL: 'Percentual' },
       },
+      {
+        nome: 'aceita_negativo', rotulo: 'Aceita números negativos', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
+        ajuda: 'Fluxo/Produção: permite meta e valores mensais negativos (ex.: captação líquida). Estoque/Saldo sempre aceita.',
+      },
       STATUS,
     ],
   },
@@ -159,6 +189,7 @@ export function layoutCadastro(nome) {
       obrigatoria: Boolean(c.obrigatorio),
       exemplo: c.exemplo ?? '',
       ...(c.opcoes ? { opcoes: Object.keys(c.opcoes) } : {}),
+      ...(c.tipo === 'booleano' ? { opcoes: ['SIM', 'NAO'] } : {}),
       ...(c.tipo === 'ref' ? { referencia: `${ENTIDADES[c.ref].codigo} de ${ENTIDADES[c.ref].titulo}` } : {}),
     })),
   };

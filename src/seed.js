@@ -1,5 +1,5 @@
 // Dados de exemplo: cooperativa com 2 agências (sob o mesmo GRD), 3 segmentos, 5 gerentes de negócio,
-// 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos, 24 meses de histórico
+// 2 assistentes e 2 promotores de negócios, 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos, 24 meses de histórico
 // (out/2024 a set/2026), posição em 30/09/2026 e metas da Matriz para o ciclo 2027.
 // Gerador pseudoaleatório com semente fixa.
 import path from 'node:path';
@@ -13,7 +13,9 @@ const TABELAS = [
   'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos',
   'vinculos_carteira_grupo', 'vinculos_grupo_gerente', 'vinculos_filial_grd',
   'vinculos_gerente_filial', 'vinculos_gerente_segmento', 'vinculos_gerente_situacao', 'vinculos_grd_situacao',
-  'carteiras', 'grupos_carteira', 'gerentes', 'produtos', 'segmentos', 'filiais', 'grds',
+  ...['assistente', 'promotor'].flatMap((p) => ['grupo', 'filial', 'segmento', 'situacao']
+    .map((v) => (v === 'grupo' ? `vinculos_grupo_${p}` : `vinculos_${p}_${v}`))),
+  'carteiras', 'grupos_carteira', 'gerentes', 'assistentes', 'promotores', 'produtos', 'segmentos', 'filiais', 'grds',
 ];
 // Início dos vínculos de exemplo: o começo do histórico importado.
 const INICIO_VINCULOS = '2024-10-01';
@@ -98,27 +100,41 @@ export async function popularSeed(db) {
       DIEGO: await inserir(gerenteSql, '20113', 'Diego Farias', 'diego.farias@coop.exemplo', filial.F2, seg.PF),
       ELISA: await inserir(gerenteSql, '20376', 'Elisa Kovalski', 'elisa.kovalski@coop.exemplo', filial.F2, seg.AG),
     };
-    for (const id of Object.values(gn)) {
-      const g = await db.get('SELECT filial_id, segmento_principal_id FROM gerentes WHERE id = ?', id);
-      await vincular('gerente_filial', id, g.filial_id);
-      await vincular('gerente_segmento', id, g.segmento_principal_id);
-      await vincular('gerente_situacao', id, 'ATIVO');
+    // Assistentes e promotores de negócios (v1.7): respondem por grupos junto com o gerente.
+    const pessoaSql = (tabela) => `INSERT INTO ${tabela} (matricula, nome, email, filial_id, segmento_principal_id) VALUES (?, ?, ?, ?, ?)`;
+    const an = {
+      BRUNA: await inserir(pessoaSql('assistentes'), '20418', 'Bruna Alves', 'bruna.alves@coop.exemplo', filial.F1, seg.PF),
+      GUSTAVO: await inserir(pessoaSql('assistentes'), '20533', 'Gustavo Prado', 'gustavo.prado@coop.exemplo', filial.F2, seg.PF),
+    };
+    const pn = {
+      CAIO: await inserir(pessoaSql('promotores'), '40127', 'Caio Mendes', 'caio.mendes@coop.exemplo', filial.F1, seg.PF),
+      HELENA: await inserir(pessoaSql('promotores'), '40285', 'Helena Duarte', 'helena.duarte@coop.exemplo', filial.F2, seg.AG),
+    };
+    for (const [papel, tabela, ids] of [['gerente', 'gerentes', gn], ['assistente', 'assistentes', an], ['promotor', 'promotores', pn]]) {
+      for (const id of Object.values(ids)) {
+        const p = await db.get(`SELECT filial_id, segmento_principal_id FROM ${tabela} WHERE id = ?`, id);
+        await vincular(`${papel}_filial`, id, p.filial_id);
+        await vincular(`${papel}_segmento`, id, p.segmento_principal_id);
+        await vincular(`${papel}_situacao`, id, 'ATIVO');
+      }
     }
 
-    // O gerente de negócios atua sobre o grupo: [chave, nome, agência, segmento, gerente].
+    // Os responsáveis atuam sobre o grupo: [chave, nome, agência, segmento, gerente, assistente, promotor].
     const grupo = {};
-    for (const [k, nome, f, s, g] of [
-      ['F1PF', 'Varejo Urbano Centro', 'F1', 'PF', 'ANA'],
-      ['F1UN', 'Varejo Universitário', 'F1', 'PF', 'BRUNO'],
-      ['F1PJ', 'Empresas Centro', 'F1', 'PJ', 'BRUNO'],
-      ['F1AG', 'Agro Centro', 'F1', 'AG', 'CARLA'],
-      ['F2PF', 'Varejo Vale Norte', 'F2', 'PF', 'DIEGO'],
-      ['F2PJ', 'Empresas Vale Norte', 'F2', 'PJ', 'DIEGO'],
-      ['F2AI', 'Agroindústria Vale', 'F2', 'PJ', 'ELISA'],
-      ['F2AG', 'Agro Vale Norte', 'F2', 'AG', 'ELISA'],
+    for (const [k, nome, f, s, g, a, p] of [
+      ['F1PF', 'Varejo Urbano Centro', 'F1', 'PF', 'ANA', 'BRUNA', 'CAIO'],
+      ['F1UN', 'Varejo Universitário', 'F1', 'PF', 'BRUNO', 'BRUNA', null],
+      ['F1PJ', 'Empresas Centro', 'F1', 'PJ', 'BRUNO', null, null],
+      ['F1AG', 'Agro Centro', 'F1', 'AG', 'CARLA', null, null],
+      ['F2PF', 'Varejo Vale Norte', 'F2', 'PF', 'DIEGO', 'GUSTAVO', null],
+      ['F2PJ', 'Empresas Vale Norte', 'F2', 'PJ', 'DIEGO', null, null],
+      ['F2AI', 'Agroindústria Vale', 'F2', 'PJ', 'ELISA', null, null],
+      ['F2AG', 'Agro Vale Norte', 'F2', 'AG', 'ELISA', null, 'HELENA'],
     ]) {
       grupo[k] = await inserir('INSERT INTO grupos_carteira (nome, filial_id, segmento_id) VALUES (?, ?, ?)', nome, filial[f], seg[s]);
       await vincular('grupo_gerente', grupo[k], gn[g]);
+      if (a) await vincular('grupo_assistente', grupo[k], an[a]);
+      if (p) await vincular('grupo_promotor', grupo[k], pn[p]);
     }
 
     // [código, nome, grupo, segmento, agência, tamanho relativo]

@@ -4,12 +4,14 @@ import {
   formatarPct, formatarFracao, formatarDataHora, lerPreferencia, gravarPreferencia,
 } from './ui.js';
 import {
-  MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMeses,
+  MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMeses, aceitaNegativo,
 } from '../shared/engine.js';
 import { parseCentavos } from '../shared/numeros.js';
 
 const ETAPAS = [['RASCUNHO', 'Distribuição pela agência'], ['ENVIADA', 'Validação do GRD'], ['VALIDADA', 'Validada']];
 const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOLVER: 'Devolvida para a agência', REABRIR: 'Reaberta' };
+// Responsáveis do grupo (gerado na sugestão). A Mesa agrupa pelo gerente e filtra por qualquer um deles.
+const PAPEIS = [['gerente', 'Gerente de negócios'], ['assistente', 'Assistente de negócios'], ['promotor', 'Promotor de negócios']];
 
 export async function telaMesa(raiz, ctx, params) {
   if (!ctx.ano) {
@@ -35,7 +37,7 @@ export async function telaMesa(raiz, ctx, params) {
     itens: [],
     passo: 1,
     sujo: false,
-    filtroGerente: '',
+    filtros: { gerente: '', assistente: '', promotor: '' },
     refs: {},
   };
   if (!filiais.some((f) => f.id === s.filialId)) s.filialId = filiais[0].id;
@@ -264,14 +266,18 @@ export async function telaMesa(raiz, ctx, params) {
     }
   }
 
-  const chaveGerente = (it) => it.gerente_id ?? 0;
+  const chaveDe = (it, papel) => it[`${papel}_id`] ?? 0;
+  const chaveGerente = (it) => chaveDe(it, 'gerente');
+  const filtrado = (it) => PAPEIS.some(([papel]) => s.filtros[papel] && String(chaveDe(it, papel)) !== s.filtros[papel]);
 
   function aplicarDistribuicao(d) {
     s.dist = d;
     s.passo = passoDaUnidade(d.produto.unidade_medida);
     s.itens = d.itens.map((i) => ({ ...i, meses: [...i.meses], travado: false }));
     s.sujo = false;
-    if (!new Set(s.itens.map((i) => String(chaveGerente(i)))).has(s.filtroGerente)) s.filtroGerente = '';
+    for (const [papel] of PAPEIS) {
+      if (!new Set(s.itens.map((i) => String(chaveDe(i, papel)))).has(s.filtros[papel])) s.filtros[papel] = '';
+    }
     montarMesa();
     recalcular();
   }
@@ -285,6 +291,7 @@ export async function telaMesa(raiz, ctx, params) {
     if (String(texto).trim() === '') return 0;
     const v = parseCentavos(texto);
     if (v === null || v % s.passo !== 0) return null;
+    if (v < 0 && !aceitaNegativo(s.dist.produto)) return null;
     return v;
   }
 
@@ -298,8 +305,14 @@ export async function telaMesa(raiz, ctx, params) {
   function montarMesa() {
     const d = s.dist;
     const ro = somenteLeitura();
-    const gerentes = [...new Map(s.itens.map((i) => [String(chaveGerente(i)), i.gerente_nome ?? 'Sem gerente de negócios'])).entries()]
-      .sort((a, b) => a[1].localeCompare(b[1])).map(([id, nome]) => ({ id, nome }));
+    // Opções de filtro de cada papel; assistente e promotor só aparecem quando algum grupo do par os tem.
+    const filtros = PAPEIS.filter(([papel]) => papel === 'gerente' || s.itens.some((i) => i[`${papel}_id`])).map(([papel, rotulo]) => {
+      const opcoes = [...new Map(s.itens.map((i) => [String(chaveDe(i, papel)), i[`${papel}_nome`] ?? `Sem ${rotulo.toLowerCase()}`])).entries()]
+        .sort((a, b) => a[1].localeCompare(b[1])).map(([id, nome]) => ({ id, nome }));
+      return `<label>${rotulo}<select data-filtro="${papel}">${opcoesHtml(opcoes, s.filtros[papel], { vazio: 'Todos' })}</select></label>`;
+    }).join('');
+    const equipe = (it) => ['assistente', 'promotor'].filter((p) => it[`${p}_nome`])
+      .map((p) => `${p === 'assistente' ? 'Assistente' : 'Promotor'}: ${it[`${p}_nome`]}`).join(' · ');
     const porGerente = new Map();
     for (const it of s.itens) {
       if (!porGerente.has(chaveGerente(it))) porGerente.set(chaveGerente(it), []);
@@ -318,7 +331,7 @@ export async function telaMesa(raiz, ctx, params) {
             ${ro ? `<strong>Somente leitura (${esc(motivoLeitura())}).</strong>` : ''}</p>
         </div>
         <div class="filtros">
-          <label>Gerente de negócios<select id="f-gerente">${opcoesHtml(gerentes, s.filtroGerente, { vazio: 'Todos' })}</select></label>
+          ${filtros}
         </div>
       </div>
       ${semGrupo ? `<div class="aviso">${esc(semGrupo)} Inclua-as em um grupo em Cadastros → Grupos de Carteira e regere a sugestão.</div>` : ''}
@@ -364,7 +377,8 @@ export async function telaMesa(raiz, ctx, params) {
               ${itens.map((it) => `
                 <tr class="linha-grupo" data-grupo="${it.grupo_id}">
                   <th scope="row" class="col-nome" title="${esc(it.carteiras.map((c) => `${c.codigo_carteira} · ${c.nome}`).join('\n'))}">${esc(it.grupo_nome)}
-                    <small class="grupo-carteiras">${esc(it.carteiras.map((c) => c.codigo_carteira).join(', '))}</small></th>
+                    <small class="grupo-carteiras">${esc(it.carteiras.map((c) => c.codigo_carteira).join(', '))}</small>
+                    ${equipe(it) ? `<small class="grupo-equipe">${esc(equipe(it))}</small>` : ''}</th>
                   <td class="num">${esc(fmt(it.realizado_12m))}</td>
                   <td class="num">${esc(fmt(it.sugerido_anual))}</td>
                   <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro ? 'disabled' : ''}></td>
@@ -417,7 +431,10 @@ export async function telaMesa(raiz, ctx, params) {
       ligarCelulas(it);
     }
 
-    elMesa.querySelector('#f-gerente').addEventListener('change', (e) => { s.filtroGerente = e.target.value; recalcular(); });
+    elMesa.querySelectorAll('[data-filtro]').forEach((sel) => sel.addEventListener('change', (e) => {
+      s.filtros[e.target.dataset.filtro] = e.target.value;
+      recalcular();
+    }));
     s.refs.botoes.redistribuir.addEventListener('click', redistribuirDiferenca);
     s.refs.botoes.restaurar.addEventListener('click', restaurarSugestao);
     s.refs.botoes.descartar.addEventListener('click', descartar);
@@ -530,7 +547,7 @@ export async function telaMesa(raiz, ctx, params) {
       r.trava.textContent = it.travado ? '🔒' : '🔓';
       r.trava.title = it.travado ? 'Travado: não recebe redistribuição automática (clique para destravar)' : 'Livre para redistribuição automática (clique para travar)';
       r.trava.setAttribute('aria-pressed', String(it.travado));
-      r.tr.hidden = Boolean(s.filtroGerente) && String(chaveGerente(it)) !== s.filtroGerente;
+      r.tr.hidden = filtrado(it);
     }
 
     // Subtotais por gerente (considerando o filtro) e totais gerais (sempre o par inteiro).
@@ -659,8 +676,9 @@ export async function telaMesa(raiz, ctx, params) {
         <p class="formula">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho (normalizado) · M<sub>g,anual</sub> = M<sub>anual</sub> × S<sub>g</sub> · M<sub>g,m</sub> = M<sub>g,anual</sub> × W<sub>m</sub> · arredondamento por maiores restos</p>
         ${d.observacoes.length ? `<ul>${d.observacoes.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
         <div class="tabela-wrap"><table class="tabela compacta">
-          <thead><tr><th>Grupo de carteira</th><th>Carteiras</th><th>Gerente</th><th class="num">H<sub>g</sub> histórico</th><th class="num">P<sub>g</sub> tamanho</th><th class="num">S<sub>g</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
+          <thead><tr><th>Grupo de carteira</th><th>Carteiras</th><th>Gerente</th><th>Assistente</th><th>Promotor</th><th class="num">H<sub>g</sub> histórico</th><th class="num">P<sub>g</sub> tamanho</th><th class="num">S<sub>g</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
           <tbody>${s.itens.map((i) => `<tr><td>${esc(i.grupo_nome)}</td><td>${esc(i.carteiras.map((c) => c.codigo_carteira).join(', '))}</td><td>${esc(i.gerente_nome ?? '—')}</td>
+            <td>${esc(i.assistente_nome ?? '—')}</td><td>${esc(i.promotor_nome ?? '—')}</td>
             <td class="num">${formatarFracao(i.share_historico, 2)}</td><td class="num">${formatarFracao(i.share_tamanho, 2)}</td>
             <td class="num"><strong>${formatarFracao(i.share_final, 2)}</strong></td><td class="num">${esc(fmt(i.sugerido_anual))}</td></tr>`).join('')}</tbody>
         </table></div>

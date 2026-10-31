@@ -9,8 +9,8 @@ export async function telaExportacao(raiz, ctx) {
     <header class="tela-cab">
       <div>
         <h1>Exportar para Power BI</h1>
-        <p class="sub">Bases para acompanhar o desempenho dos grupos de carteira no tempo, independente do gerente,
-          e a trajetória de cada gerente pelos grupos e carteiras. Vigências: início inclusivo, fim exclusivo (vazio = vigente).</p>
+        <p class="sub">Bases para acompanhar o desempenho dos grupos de carteira no tempo, independente dos responsáveis,
+          e a trajetória de cada gerente, assistente e promotor pelos grupos e carteiras. Vigências: início inclusivo, fim exclusivo (vazio = vigente).</p>
       </div>
     </header>
     <section class="cartao">

@@ -11,6 +11,12 @@ export function passoDaUnidade(unidade) {
   return unidade === 'QUANTIDADE' ? 100 : 1;
 }
 
+// Valores negativos (meta anual e meses): Estoque/Saldo sempre aceita; Fluxo/Produção só com a opção
+// "Aceita números negativos" no cadastro do produto (ex.: captação líquida).
+export function aceitaNegativo(produto) {
+  return produto.natureza_meta === 'ESTOQUE_SALDO' || Number(produto.aceita_negativo) === 1;
+}
+
 export const soma = (valores) => valores.reduce((a, b) => a + b, 0);
 const positivo = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
 
@@ -55,7 +61,7 @@ export function largestRemainder(total, pesos, passo = 1) {
     if (partes[i] > 0) { partes[i] -= 1; falta++; }
   }
 
-  const resultado = partes.map((b) => sinal * b * passo);
+  const resultado = partes.map((b) => (b ? sinal * b * passo : 0)); // sem -0 nas partes zeradas de um total negativo
   if (sobra) resultado[ordem.reduce((m, o) => (o.peso > w[m] ? o.i : m), ordem[0].i)] += sinal * sobra;
   return resultado;
 }
@@ -152,10 +158,12 @@ export function redistribuir(itens, meta, limiteBp, passo = 1) {
 }
 
 // Novo total anual de uma carteira → meses, mantendo o desenho mensal atual
-// (ou a curva sazonal, se os meses estiverem zerados ou com sinais mistos).
+// (ou a curva sazonal, se os meses estiverem zerados ou com sinais mistos). Total negativo: o desenho vale pelo
+// tamanho de cada mês, todos com o mesmo sinal do total.
 export function ajustarMeses(mesesAtuais, novoAnual, pesosMes, passo = 1) {
   const atual = soma(mesesAtuais);
   if (atual === novoAnual) return [...mesesAtuais];
-  const base = atual > 0 && mesesAtuais.every((v) => v >= 0) ? mesesAtuais : pesosMes;
+  const sinal = Math.sign(atual);
+  const base = sinal !== 0 && mesesAtuais.every((v) => v * sinal >= 0) ? mesesAtuais.map(Math.abs) : pesosMes;
   return largestRemainder(novoAnual, base, passo);
 }
