@@ -3,7 +3,7 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
-## v1.7.0 — em desenvolvimento · Assistentes e promotores de negócios; produtos com valores negativos
+## v1.7.0 — 30/10/2026 · Assistentes e promotores de negócios; produtos com valores negativos
 
 **Pedidos:**
 1. Cadastrar assistentes de negócios e promotores de negócios, que também respondem por grupos de carteira. Um
@@ -38,7 +38,7 @@ Decisões:
   do grupo). A sugestão ainda grava os da geração como registro; a Mesa e a base `metas_grupo_mes` usam os atuais.
 - O indicador do Painel continua sendo "grupos sem gerente": assistente e promotor são opcionais.
 
-## v1.6.1 — em desenvolvimento · Publicação em subpasta e deploy em um comando
+## v1.6.1 — sem release própria (incluída na v1.7.0) · Publicação em subpasta e deploy em um comando
 
 **Pedido:** a produção subiu, mas o nome é compartilhado com outros sistemas: a aplicação precisa rodar em uma
 subpasta (ex.: `https://metas.cooperativa.com.br/metas`), e não na raiz.
