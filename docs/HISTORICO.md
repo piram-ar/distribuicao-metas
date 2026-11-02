@@ -3,6 +3,37 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.8.0 — 02/11/2026 · Repactuação no meio do ciclo e ciclo 2026 simulado
+
+**Pedido:** simular trocas de gerentes no meio do ano do ciclo e permitir incluir carteiras e grupos ao longo do
+ano, repactuando as metas do segmento do mês da inclusão em diante. Respostas do usuário: "ciclo simulado" são
+dados de exemplo; meses anteriores congelados e saldo repartido entre todos os grupos atuais; troca só de gerente
+não repactua (a meta segue o grupo); entregar como v1.8.0 (a v1.7.0 publicada fica como está).
+
+Entregue:
+- Botão **Repactuar a partir de…** na Mesa (administrador e planejador master): escolhe o mês e o motivo. Os meses
+  anteriores ficam pactuados (não editáveis, nem pela Mesa nem pela API); o saldo da meta anual vai de lá até
+  dezembro para os grupos atuais do segmento, pelo mesmo motor e com a sazonalidade desses meses. Grupo que saiu do
+  segmento mantém os pactuados e fica zerado dali em diante.
+- Cada repactuação é uma versão: a anterior fica guardada (`distribuicao_versoes`), a Mesa mostra a lista e a
+  exportação ganhou a base **Repactuações de metas no ciclo**. A agência volta para o rascunho e passa de novo por
+  envio e validação (evento "Reaberta" com o motivo).
+- Trocar gerente, assistente ou promotor não desatualiza mais a sugestão. A Mesa mostra os responsáveis atuais, e a
+  base de metas mensais atribui cada mês a quem respondia pelo grupo no fim do mês (como o realizado), com as
+  colunas `versao`, `repactuada_desde_mes` e `periodo` (PACTUADO/VIGENTE).
+- Dados de exemplo com o **ciclo 2026 em andamento**: validado em janeiro; em 01/04 a gerente Fernanda Lima é
+  contratada e assume Empresas Vale Norte; em 01/07 o novo grupo Varejo Vale Digital recebe a carteira C0102-02 e
+  PF Varejo da 0102 é repactuado a partir de julho.
+- Esquemas: SQLite 5 e MySQL 4, com migração automática (distribuições existentes ficam como versão 1, desde janeiro).
+
+Decisões:
+- Repactuar é do planejamento (mesmo perfil que reabre a agência), porque muda o que o GRD já validou; a agência e o
+  GRD ajustam depois, no rascunho, só os meses a partir da repactuação.
+- Nos meses pactuados, a sugestão passa a ser igual ao valor pactuado: a alçada compara o ajuste com a sugestão
+  refeita, sem penalizar o que já tinha sido acertado.
+- O ciclo simulado fica em 2026 (ano corrente dos dados de exemplo), porque o histórico de vínculos não aceita
+  datas futuras; o ciclo 2027 continua como o ciclo em planejamento.
+
 ## v1.7.0 — 30/10/2026 · Assistentes e promotores de negócios; produtos com valores negativos
 
 **Pedidos:**

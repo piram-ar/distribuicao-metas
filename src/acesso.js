@@ -33,6 +33,7 @@ const MATRIZ = {
   'mesa.validar': ['ADMINISTRADOR', 'GRD'],
   'mesa.devolver': ['ADMINISTRADOR', 'GRD'],
   'mesa.reabrir': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
+  'mesa.repactuar': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'metas.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'metas.editar': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'parametros.ver': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],

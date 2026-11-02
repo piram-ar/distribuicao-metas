@@ -94,18 +94,34 @@ export const EXPORTACOES = {
   },
   metas_grupo_mes: {
     titulo: 'Metas mensais por grupo de carteira',
-    descricao: 'Meta sugerida pelo modelo e meta ajustada de cada grupo, mês a mês, com o gerente da geração, o assistente e o promotor atuais do grupo e a etapa do fluxo da agência no ciclo.',
-    sql: `SELECT d.ano_ciclo, m.mes, f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, g.id AS id_grupo, g.nome AS grupo,
+    descricao: 'Meta sugerida pelo modelo e meta ajustada de cada grupo, mês a mês, com os responsáveis (gerente, assistente e promotor) vigentes no último dia de cada mês, a versão da distribuição (repactuações) e a etapa do fluxo da agência no ciclo.',
+    // A meta pertence ao grupo; quem responde por ela em cada mês vem do histórico, como no realizado.
+    sql: (db, FIM_DO_MES = db.sql.fimDoMes("d.ano_ciclo || '-' || CASE WHEN m.mes < 10 THEN '0' ELSE '' END || m.mes")) => `SELECT d.ano_ciclo, m.mes,
+        f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, g.id AS id_grupo, g.nome AS grupo,
         ${colunasResponsaveis}, p.codigo AS codigo_produto, p.nome AS produto,
         m.valor_sugerido / 100.0 AS meta_sugerida, m.valor_ajustado / 100.0 AS meta_ajustada,
+        d.versao, d.mes_inicio AS repactuada_desde_mes, CASE WHEN m.mes < d.mes_inicio THEN 'PACTUADO' ELSE 'VIGENTE' END AS periodo,
         COALESCE(ff.status, 'RASCUNHO') AS situacao, ff.validado_em, ff.validado_por
       FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id JOIN distribuicoes d ON d.id = i.distribuicao_id
       JOIN grupos_carteira g ON g.id = i.grupo_carteira_id
-      ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN ${tabela} p_${papel} ON p_${papel}.id = ${papel === 'gerente' ? 'i' : 'g'}.${coluna}`).join('\n      ')}
+      ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN vinculos_grupo_${papel} v_${papel} ON v_${papel}.grupo_carteira_id = g.id
+        AND v_${papel}.inicio <= ${FIM_DO_MES} AND (v_${papel}.fim IS NULL OR v_${papel}.fim > ${FIM_DO_MES})
+      LEFT JOIN ${tabela} p_${papel} ON p_${papel}.id = v_${papel}.${coluna}`).join('\n      ')}
       JOIN filiais f ON f.id = d.filial_id JOIN segmentos s ON s.id = d.segmento_id JOIN produtos p ON p.id = d.produto_id
       LEFT JOIN fluxo_filial ff ON ff.ano_ciclo = d.ano_ciclo AND ff.filial_id = d.filial_id
       WHERE d.ano_ciclo = ?
       ORDER BY f.codigo_filial, s.codigo, g.nome, p.codigo, m.mes`,
+    porCiclo: true,
+  },
+  repactuacoes: {
+    titulo: 'Repactuações de metas no ciclo',
+    descricao: 'Cada repactuação de agência, segmento e produto: a partir de qual mês os valores foram refeitos, o motivo, quem fez e quando.',
+    sql: `SELECT d.ano_ciclo, f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, p.codigo AS codigo_produto, p.nome AS produto,
+        v.versao, v.mes_inicio AS a_partir_do_mes, v.motivo, v.criada_em, v.criada_por
+      FROM distribuicao_versoes v JOIN distribuicoes d ON d.id = v.distribuicao_id
+      JOIN filiais f ON f.id = d.filial_id JOIN segmentos s ON s.id = d.segmento_id JOIN produtos p ON p.id = d.produto_id
+      WHERE d.ano_ciclo = ?
+      ORDER BY f.codigo_filial, s.codigo, p.codigo, v.versao`,
     porCiclo: true,
   },
 };

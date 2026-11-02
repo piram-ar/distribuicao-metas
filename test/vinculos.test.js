@@ -286,7 +286,7 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   antigo.close();
 
   const db = await abrirBanco(arquivo);
-  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 4);
+  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 5);
   const g = await um(db, 'SELECT * FROM grupos_carteira WHERE id = 1');
   assert.equal(g.gerente_id, 1); // o gerente mais frequente nas carteiras do grupo
   assert.equal(g.segmento_id, 1); // preenchido pelo segmento único das carteiras
@@ -297,6 +297,9 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   assert.equal(g.promotor_id, null);
   assert.ok((await db.all("SELECT * FROM pragma_foreign_key_list('grupos_carteira')")).some((f) => f.from === 'promotor_id' && f.table === 'promotores'));
   assert.equal((await um(db, "SELECT dflt_value FROM pragma_table_info('produtos') WHERE name = 'aceita_negativo'")).dflt_value, '0');
+  // v1.8: repactuação (distribuições existentes ficam como versão 1, desde janeiro).
+  assert.equal((await um(db, "SELECT dflt_value FROM pragma_table_info('distribuicoes') WHERE name = 'mes_inicio'")).dflt_value, '1');
+  assert.ok(await um(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'distribuicao_versoes'"));
   assert.equal((await um(db, 'SELECT filial_id FROM carteiras WHERE id = 3')).filial_id, 1);
   assert.equal((await um(db, 'SELECT porte FROM filiais WHERE id = 1')).porte, null);
   assert.equal((await um(db, 'SELECT COUNT(*) AS n FROM vinculos_carteira_grupo')).n, 3);

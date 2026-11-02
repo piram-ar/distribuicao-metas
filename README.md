@@ -132,6 +132,15 @@ A "Memória de cálculo" na Mesa mostra $H_g$, $P_g$, $S_g$, $W_m$, as carteiras
 - **Fluxo da agência no ciclo:** *Rascunho* (agência distribui; o GRD também pode ajustar) → *Enviada* (só o GRD
   ajusta, valida ou devolve com motivo) → *Validada* (bloqueia edição, regeração e reimportação de metas até o
   planejamento reabrir). O GRD pode validar direto um rascunho — inclusive a sugestão do modelo sem ajustes.
+- **Repactuação no meio do ciclo** (planejamento: administrador e planejador master): quando entra um grupo
+  novo, carteiras mudam de grupo ou a meta é revista, o botão **Repactuar a partir de…** na Mesa refaz o par
+  Segmento × Produto a partir do mês escolhido. Os meses anteriores ficam como pactuados (não podem mais ser
+  alterados); o saldo da meta anual é repartido daquele mês até dezembro entre os grupos atuais, com o mesmo motor.
+  Um grupo que saiu do segmento mantém os meses pactuados e fica zerado dali em diante. O motivo é obrigatório,
+  cada repactuação vira uma versão (a anterior fica guardada) e a agência volta para o rascunho para enviar e
+  validar de novo. **Regerar** numa distribuição repactuada refaz só os meses a partir da repactuação.
+- **Troca de responsável** (gerente, assistente ou promotor) não muda a meta: ela pertence ao grupo. A Mesa mostra
+  os responsáveis atuais, e a exportação atribui a meta de cada mês a quem respondia pelo grupo no fim do mês.
 - Exclusões com vínculos são bloqueadas; use a inativação. GRD com agências, responsável (gerente, assistente ou
   promotor) com grupos e grupo com carteiras não podem ser inativados antes de transferir os vínculos.
 
@@ -147,7 +156,8 @@ carteira de outro grupo a transfere; desmarcar retira do grupo. O GRD tem o bot�
 promoção ou no desligamento. Cada cadastro mostra o seu **Histórico** de vínculos.
 
 **Exportar para Power BI** gera (XLSX ou CSV) as bases de vínculos com vigência, o realizado mensal por grupo
-(atribuído ao grupo e aos responsáveis vigentes no último dia de cada mês) e as metas mensais por grupo — para
+(atribuído ao grupo e aos responsáveis vigentes no último dia de cada mês), as metas mensais por grupo (com os
+responsáveis vigentes em cada mês e a versão da repactuação) e as repactuações do ciclo — para
 analisar o desempenho do grupo independente dos responsáveis e a trajetória de cada pessoa pelos grupos e carteiras.
 
 ## Importação
@@ -184,7 +194,11 @@ da carga real.
 2 agências sob o mesmo GRD (e um segundo GRD sem agências), 3 segmentos (PF Varejo, PJ Micro, Agronegócio),
 5 gerentes, 2 assistentes, 2 promotores, 8 grupos, 15 carteiras (uma ainda sem grupo), 4 produtos (Crédito Pessoal, RDC — estoque, Seguro de
 Vida — quantidade, Consórcio Auto), 24 meses de histórico (out/2024–set/2026), posição em 30/09/2026 e metas da
-Matriz do ciclo 2027. O botão "Recarregar dados de exemplo" no Painel restaura esse estado.
+Matriz do ciclo 2027. Também traz o **ciclo 2026 em andamento** (simulado), validado em janeiro e com movimentos no
+meio do ano na agência 0102: em 01/04 a gerente Fernanda Lima é contratada e assume o grupo Empresas Vale Norte
+(sem repactuar: a meta segue o grupo); em 01/07 nasce o grupo Varejo Vale Digital com a carteira C0102-02, e o
+segmento PF Varejo é repactuado a partir de julho, o que devolve a agência 0102 para o rascunho. O botão
+"Recarregar dados de exemplo" no Painel restaura esse estado.
 
 ## Acesso e perfis
 

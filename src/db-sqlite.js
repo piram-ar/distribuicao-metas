@@ -9,8 +9,9 @@ import { PAPEIS } from './entidades.js';
 // Versão do esquema gravada em PRAGMA user_version. 2 = v1.2.0 (distribuição por grupo de carteira,
 // GRD, histórico de vínculos e fluxo de validação); 3 = v1.6.0 (carteira principal do grupo e histórico de
 // agência, segmento e situação do gerente e da situação do GRD); 4 = v1.7.0 (assistentes e promotores de
-// negócios como responsáveis do grupo, e produto que aceita números negativos).
-export const VERSAO_ESQUEMA = 4;
+// negócios como responsáveis do grupo, e produto que aceita números negativos); 5 = v1.8.0 (repactuação da
+// distribuição a partir de um mês, com versões).
+export const VERSAO_ESQUEMA = 5;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -288,7 +289,23 @@ CREATE TABLE IF NOT EXISTS distribuicoes (
   observacoes_json  TEXT NOT NULL DEFAULT '[]',
   gerada_em         TEXT NOT NULL,
   atualizada_em     TEXT,
+  mes_inicio        INTEGER NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12),
+  versao            INTEGER NOT NULL DEFAULT 1,
   UNIQUE (ano_ciclo, filial_id, segmento_id, produto_id)
+);
+
+-- Repactuações (v1.8): cada uma guarda como estava a distribuição antes (anterior_json) e a partir de qual mês
+-- os valores foram refeitos. Os meses anteriores a mes_inicio ficam congelados como pactuados.
+CREATE TABLE IF NOT EXISTS distribuicao_versoes (
+  id              INTEGER PRIMARY KEY,
+  distribuicao_id INTEGER NOT NULL REFERENCES distribuicoes(id) ON DELETE CASCADE,
+  versao          INTEGER NOT NULL,
+  mes_inicio      INTEGER NOT NULL CHECK (mes_inicio BETWEEN 2 AND 12),
+  motivo          TEXT NOT NULL,
+  anterior_json   TEXT NOT NULL,
+  criada_em       TEXT NOT NULL,
+  criada_por      TEXT,
+  UNIQUE (distribuicao_id, versao)
 );
 
 -- Um item por grupo de carteira; carteiras_json guarda a composição usada na geração.
@@ -415,6 +432,8 @@ const COLUNAS_NOVAS = [
   ['distribuicao_itens', 'assistente_id', 'INTEGER REFERENCES assistentes(id) ON DELETE RESTRICT'],
   ['distribuicao_itens', 'promotor_id', 'INTEGER REFERENCES promotores(id) ON DELETE RESTRICT'],
   ['produtos', 'aceita_negativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))'],
+  ['distribuicoes', 'mes_inicio', 'INTEGER NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)'],
+  ['distribuicoes', 'versao', 'INTEGER NOT NULL DEFAULT 1'],
   ['import_logs', 'usuario', 'TEXT'],
   ['usuarios', 'senha_hash', 'TEXT'],
   ['usuarios', 'senha_temporaria', 'INTEGER NOT NULL DEFAULT 0'],

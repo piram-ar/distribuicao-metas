@@ -4,7 +4,7 @@ import {
   formatarPct, formatarFracao, formatarDataHora, lerPreferencia, gravarPreferencia,
 } from './ui.js';
 import {
-  MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMeses, aceitaNegativo,
+  MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMesesDesde, aceitaNegativo,
 } from '../shared/engine.js';
 import { parseCentavos } from '../shared/numeros.js';
 
@@ -104,7 +104,7 @@ export async function telaMesa(raiz, ctx, params) {
   function situacaoPar(p) {
     if (p.erro) return { classe: 'erro', texto: 'Indisponível', titulo: p.erro };
     if (p.violacoes) return { classe: 'violacao', texto: `${p.violacoes} fora da alçada`, titulo: 'Há grupos com variação acima do limite.' };
-    if (p.desatualizada) return { classe: 'alerta', texto: 'Regerar sugestão', titulo: 'A estrutura de grupos e carteiras mudou após a geração.' };
+    if (p.desatualizada) return { classe: 'alerta', texto: 'Estrutura mudou', titulo: 'A estrutura de grupos e carteiras mudou após a geração: regere ou repactue.' };
     if (p.delta > 0) return { classe: 'falta', texto: `Saldo ${formatarValor(p.delta, p.unidade_medida)}`, titulo: 'Ainda falta distribuir.' };
     if (p.delta < 0) return { classe: 'excesso', texto: `Excedente ${formatarValor(-p.delta, p.unidade_medida)}`, titulo: 'Distribuído acima da meta.' };
     return { classe: 'ok', texto: 'Fechado', titulo: 'Soma igual à meta da Matriz e dentro da alçada.' };
@@ -273,7 +273,8 @@ export async function telaMesa(raiz, ctx, params) {
   function aplicarDistribuicao(d) {
     s.dist = d;
     s.passo = passoDaUnidade(d.produto.unidade_medida);
-    s.itens = d.itens.map((i) => ({ ...i, meses: [...i.meses], travado: false }));
+    // Grupo que saiu do segmento numa repactuação: só leitura e fora da redistribuição.
+    s.itens = d.itens.map((i) => ({ ...i, meses: [...i.meses], travado: i.encerrado }));
     s.sujo = false;
     for (const [papel] of PAPEIS) {
       if (!new Set(s.itens.map((i) => String(chaveDe(i, papel)))).has(s.filtros[papel])) s.filtros[papel] = '';
@@ -302,9 +303,16 @@ export async function telaMesa(raiz, ctx, params) {
     return 'seu perfil acompanha a distribuição';
   }
 
+  // Meses pactuados (antes do início da repactuação) não são editáveis.
+  const pactuado = (m) => m < s.dist.mes_inicio - 1;
+
   function montarMesa() {
     const d = s.dist;
     const ro = somenteLeitura();
+    const repactuacao = d.mes_inicio > 1 ? `<div class="aviso"><strong>Repactuada a partir de ${MESES[d.mes_inicio - 1]} (versão ${d.versao}).</strong>
+        ${MESES[0]} a ${MESES[d.mes_inicio - 2]} seguem como pactuados e não podem ser alterados; os ajustes valem de ${MESES[d.mes_inicio - 1]} em diante.
+        ${d.repactuacoes.length ? `<ul>${d.repactuacoes.map((v) => `<li>Versão ${v.versao}, a partir de ${MESES[v.mes_inicio - 1]} — ${esc(v.motivo)}
+          (${esc(formatarDataHora(v.criada_em))}${v.criada_por ? `, ${esc(v.criada_por)}` : ''})</li>`).join('')}</ul>` : ''}</div>` : '';
     // Opções de filtro de cada papel; assistente e promotor só aparecem quando algum grupo do par os tem.
     const filtros = PAPEIS.filter(([papel]) => papel === 'gerente' || s.itens.some((i) => i[`${papel}_id`])).map(([papel, rotulo]) => {
       const opcoes = [...new Map(s.itens.map((i) => [String(chaveDe(i, papel)), i[`${papel}_nome`] ?? `Sem ${rotulo.toLowerCase()}`])).entries()]
@@ -332,12 +340,15 @@ export async function telaMesa(raiz, ctx, params) {
         </div>
         <div class="filtros">
           ${filtros}
+          ${ctx.pode('mesa.repactuar') ? '<button class="btn" id="b-repactuar" title="Refaz a distribuição a partir de um mês com a estrutura atual; os meses anteriores ficam como pactuados">Repactuar a partir de…</button>' : ''}
         </div>
       </div>
+      ${repactuacao}
       ${semGrupo ? `<div class="aviso">${esc(semGrupo)} Inclua-as em um grupo em Cadastros → Grupos de Carteira e regere a sugestão.</div>` : ''}
       ${d.desatualizacao.motivos.length ? `<div class="aviso aviso-alerta"><strong>Sugestão desatualizada.</strong>
         <ul>${d.desatualizacao.motivos.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>
-        ${ro ? '' : '<p>Use “Regerar sugestão” para recalcular com o cadastro e a meta atuais (os ajustes serão descartados).</p>'}</div>` : ''}
+        <p>No meio do ciclo, use “Repactuar a partir de…” (planejamento): os meses anteriores ficam como pactuados e o saldo é repartido
+          entre os grupos atuais. ${ro ? '' : '“Regerar sugestão” recalcula com o cadastro e a meta atuais e descarta os ajustes.'}</p></div>` : ''}
 
       <div class="conciliacao" id="conc">
         <div class="conc-item"><span>Meta recebida da Matriz</span><strong data-c="meta"></strong></div>
@@ -375,16 +386,18 @@ export async function telaMesa(raiz, ctx, params) {
                 ${MESES.map((_, m) => `<td data-k="m${m}"></td>`).join('')}<td></td>
               </tr>
               ${itens.map((it) => `
-                <tr class="linha-grupo" data-grupo="${it.grupo_id}">
+                <tr class="linha-grupo${it.encerrado ? ' encerrado' : ''}" data-grupo="${it.grupo_id}">
                   <th scope="row" class="col-nome" title="${esc(it.carteiras.map((c) => `${c.codigo_carteira} · ${c.nome}`).join('\n'))}">${esc(it.grupo_nome)}
+                    ${it.encerrado ? '<span class="selo">saiu do segmento</span>' : ''}
                     <small class="grupo-carteiras">${esc(it.carteiras.map((c) => c.codigo_carteira).join(', '))}</small>
                     ${equipe(it) ? `<small class="grupo-equipe">${esc(equipe(it))}</small>` : ''}</th>
                   <td class="num">${esc(fmt(it.realizado_12m))}</td>
                   <td class="num">${esc(fmt(it.sugerido_anual))}</td>
-                  <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro ? 'disabled' : ''}></td>
+                  <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro || it.encerrado ? 'disabled' : ''}></td>
                   <td class="num" data-k="dp"></td>
-                  ${MESES.map((m, i) => `<td><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.grupo_nome)}" ${ro ? 'disabled' : ''}></td>`).join('')}
-                  <td class="col-trava"><button class="btn-trava" type="button" ${ro ? 'disabled' : ''}></button></td>
+                  ${MESES.map((m, i) => `<td${pactuado(i) ? ' class="pactuado" title="Mês pactuado antes da repactuação"' : ''}><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.grupo_nome)}"
+                    ${ro || it.encerrado || pactuado(i) ? 'disabled' : ''}></td>`).join('')}
+                  <td class="col-trava"><button class="btn-trava" type="button" ${ro || it.encerrado ? 'disabled' : ''}></button></td>
                 </tr>`).join('')}`).join('')}
           </tbody>
           <tfoot>
@@ -440,6 +453,7 @@ export async function telaMesa(raiz, ctx, params) {
     s.refs.botoes.descartar.addEventListener('click', descartar);
     s.refs.botoes.regerar.addEventListener('click', regerar);
     s.refs.botoes.salvar.addEventListener('click', salvar);
+    elMesa.querySelector('#b-repactuar')?.addEventListener('click', pedirRepactuacao);
     renderMemoria();
   }
 
@@ -491,7 +505,7 @@ export async function telaMesa(raiz, ctx, params) {
       r.anual.classList.toggle('invalida', valor === null);
       if (valor === null) return;
       // Sempre parte dos meses do momento do foco, para a digitação não acumular arredondamentos.
-      it.meses = ajustarMeses(mesesNoFoco, valor, s.dist.sazonalidade.pesos, s.passo);
+      it.meses = ajustarMesesDesde(mesesNoFoco, valor, s.dist.sazonalidade.pesos, s.dist.mes_inicio, s.passo);
       it.travado = true;
       marcarSujo();
       recalcular();
@@ -605,7 +619,7 @@ export async function telaMesa(raiz, ctx, params) {
       s.itens.map((i) => ({ sugerido: i.sugerido_anual, ajustado: i.ajustado, travado: i.travado })),
       s.dist.meta_anual, lim, s.passo);
     s.itens.forEach((it, k) => {
-      if (ajustados[k] !== it.ajustado) it.meses = ajustarMeses(it.meses, ajustados[k], s.dist.sazonalidade.pesos, s.passo);
+      if (ajustados[k] !== it.ajustado) it.meses = ajustarMesesDesde(it.meses, ajustados[k], s.dist.sazonalidade.pesos, s.dist.mes_inicio, s.passo);
     });
     marcarSujo();
     recalcular();
@@ -618,7 +632,7 @@ export async function telaMesa(raiz, ctx, params) {
   function restaurarSugestao() {
     for (const it of s.itens) {
       it.meses = [...it.sugerido_meses];
-      it.travado = false;
+      it.travado = it.encerrado;
     }
     marcarSujo();
     recalcular();
@@ -641,6 +655,48 @@ export async function telaMesa(raiz, ctx, params) {
       toast('Sugestão regerada.', 'sucesso');
       await carregarResumo(false);
     } catch (e) { erroToast(e); }
+  }
+
+  // Repactuação (planejamento): mês de início e motivo. Volta a agência para o rascunho se já enviada ou validada.
+  function pedirRepactuacao() {
+    if (!ctx.guarda()) return;
+    const d = s.dist;
+    const primeiro = Math.max(d.mes_inicio, 2);
+    const hoje = new Date();
+    const sugerido = hoje.getFullYear() === ctx.ano ? Math.min(Math.max(hoje.getMonth() + 1, primeiro), 12) : primeiro;
+    const opcoes = MESES.map((m, i) => ({ id: i + 1, nome: m })).filter((o) => o.id >= primeiro);
+    modal({
+      titulo: `Repactuar ${d.segmento.nome} · ${d.produto.nome}`, largura: 560,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<form class="form-modal" novalidate>
+          <p>Os meses anteriores ao escolhido ficam como estão (pactuados). O saldo da meta anual é repartido do mês escolhido
+            até dezembro entre os grupos de carteira atuais do segmento, com o mesmo motor da sugestão.
+            ${s.resumo.fluxo.status !== 'RASCUNHO' ? '<strong>A agência volta para o rascunho e precisa enviar e validar de novo.</strong>' : ''}</p>
+          <label class="campo">A partir de<select name="mes">${opcoesHtml(opcoes, sugerido)}</select></label>
+          <label class="campo">Motivo (fica no histórico) *<textarea name="motivo" rows="3" maxlength="1000"
+            placeholder="Ex.: novo grupo Varejo Digital com carteiras do Varejo Centro"></textarea></label>
+          <p class="erro-form" hidden></p>
+          <div class="modal-acoes"><button type="button" class="btn" data-cancelar>Cancelar</button><button class="btn btn-primario">Repactuar</button></div>
+        </form>`;
+        const form = corpo.querySelector('form');
+        form.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const erro = form.querySelector('.erro-form');
+          const motivo = form.elements.motivo.value.trim();
+          if (!motivo) { erro.hidden = false; erro.textContent = 'Informe o motivo.'; return; }
+          try {
+            const nova = await post('/api/mesa/distribuicao/repactuar', {
+              ano: ctx.ano, filial_id: s.filialId, segmento_id: s.segmentoId, produto_id: s.produtoId, mes: Number(form.elements.mes.value), motivo,
+            });
+            fechar();
+            aplicarDistribuicao(nova);
+            toast(`Repactuada a partir de ${MESES[nova.mes_inicio - 1]}.`, 'sucesso');
+            await carregarResumo(false);
+          } catch (err) { erro.hidden = false; erro.textContent = err.message; }
+        });
+      },
+    });
   }
 
   async function salvar() {

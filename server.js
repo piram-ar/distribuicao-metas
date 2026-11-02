@@ -24,7 +24,7 @@ try {
 log(`Ambiente: ${config.ambiente} · banco de dados: ${config.banco.descricao}`);
 if (config.carregarDadosExemplo && await bancoVazio(db)) {
   await popularSeed(db);
-  log('Banco vazio: dados de exemplo carregados (ciclo 2027).');
+  log('Banco vazio: dados de exemplo carregados (ciclos 2026 e 2027).');
 }
 
 const { auth: opcoesAuth } = config;

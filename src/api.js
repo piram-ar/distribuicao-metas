@@ -252,6 +252,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   rota('GET', '/api/mesa/distribuicao', 'mesa.ver', ({ q, usuario }) => mesa.carregarDistribuicao(db, ...parDaFilial(q, usuario)));
   rota('POST', '/api/mesa/distribuicao/regerar', 'mesa.editar', ({ corpo, usuario }) =>
     mesa.regerarDistribuicao(db, ...parDaFilial(corpo, usuario), { usuario }));
+  // Repactuação no meio do ciclo (planejamento): refaz a partir de um mês e devolve a agência para o rascunho.
+  rota('POST', '/api/mesa/distribuicao/repactuar', 'mesa.repactuar', ({ corpo, usuario }) =>
+    mesa.repactuarDistribuicao(db, ...parDaFilial(corpo, usuario), corpo.mes, { usuario: usuario.login, motivo: corpo.motivo }));
   rota('PUT', '/api/mesa/distribuicao/:id', 'mesa.editar', async ({ p, corpo, usuario }) => {
     const id = inteiro(p.id, 'id');
     acesso.exigirFilial(usuario, await filialDaDistribuicao(id));

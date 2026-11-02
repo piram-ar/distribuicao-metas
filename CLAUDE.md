@@ -125,9 +125,9 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 4); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
+  (`VERSAO_ESQUEMA`, hoje 5); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
   reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 3); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 4); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -142,6 +142,9 @@ usuário (a SPA não recarrega só com mudança de hash).
 - Cargas grandes gravam em lotes de 500 linhas por INSERT (`inserirEmLotes` em `src/importacao.js`); a geração da
   sugestão busca histórico e posição de todas as carteiras do par numa consulta só. Evite consulta por linha em
   laço: no MySQL cada uma é uma ida à rede.
+- Dados de exemplo (`src/seed.js`): ciclo 2027 em planejamento e ciclo 2026 em andamento (`simularCicloEmAndamento`:
+  validado, troca de gerente em abril e grupo novo com repactuação em julho, na agência 0102). Muitos testes
+  dependem desse seed: movimento novo de exemplo deve ficar no ciclo 2026 ou em cadastros que os testes não olham.
 - Em dev o banco fica em `data/metas.db` (no `.gitignore`). Produção: MySQL (`DB_*`), ou SQLite com
   `DB_PATH=/var/lib/distribuicao-metas/metas.db`. No Windows, `data\metas.db` na pasta de instalação.
 - SQLite: `PRAGMA busy_timeout = 5000`, porque o `metas-admin` escreve no banco com o serviço no ar.
@@ -168,18 +171,29 @@ usuário (a SPA não recarrega só com mudança de hash).
   agência do grupo; cada pessoa pode ter vários grupos. Assistentes e promotores têm tabelas próprias com os mesmos
   campos e movimentos do gerente (`<papel>_filial`, `<papel>_segmento`, `<papel>_situacao`, `grupo_<papel>`). As
   tabelas do gerente continuam escritas por extenso nos esquemas; as dos outros papéis são geradas. Desligar quem
-  ainda responde por grupo ativo é bloqueado. A sugestão grava os três (`distribuicao_itens`), mas só a troca de
-  gerente a marca como desatualizada (`naMeta` em `src/mesa.js`): assistente e promotor não mudam a meta do grupo, e a
-  Mesa e a base `metas_grupo_mes` mostram os atuais do grupo. A Mesa agrupa pelo gerente e filtra por qualquer papel. O Painel só cobra
-  o gerente (assistente e promotor são opcionais).
+  ainda responde por grupo ativo é bloqueado. A sugestão grava os três (`distribuicao_itens`) só como registro: a
+  meta pertence ao grupo, e trocar qualquer responsável (inclusive o gerente, desde a v1.8) não a desatualiza. A Mesa
+  mostra os responsáveis atuais do grupo, agrupa pelo gerente e filtra por qualquer papel; a base `metas_grupo_mes`
+  atribui cada mês aos vigentes no último dia do mês. O Painel só cobra o gerente (assistente e promotor são opcionais).
+- Repactuação (v1.8): `repactuarDistribuicao` (`src/mesa.js`, permissão `mesa.repactuar`: administrador e master)
+  refaz o par a partir do mês M (2–12) com a estrutura atual (`refazerDesde`): os meses < M ficam com os valores
+  ajustados (pactuados; sugerido = ajustado), o saldo (meta anual − pactuado) é repartido de M a dezembro pelo mesmo
+  motor (`calcularSugestao`) com a sazonalidade só desses meses, e grupos que saíram do par mantêm os pactuados e
+  ficam zerados (item "encerrado": não conta como desatualização). Grava a versão anterior em
+  `distribuicao_versoes` (`anterior_json`), sobe `distribuicoes.versao`, guarda `mes_inicio` e, se a agência não
+  estava em rascunho, a devolve com um evento REABRIR ("Repactuação de …"). Motivo obrigatório; M não pode ser
+  menor que o `mes_inicio` atual. Regerar uma distribuição repactuada refaz só a partir de `mes_inicio`, sem nova
+  versão. Salvar recusa mudança em mês pactuado; no navegador, `ajustarMesesDesde` (`shared/engine.js`) mexe só nos
+  meses a partir de `mes_inicio`.
 - Valores negativos (v1.7): `aceitaNegativo(produto)` em `shared/engine.js`. Estoque/Saldo sempre aceita;
   Fluxo/Produção só com `produtos.aceita_negativo = 1` (caixa no cadastro; na importação, SIM/NAO). Vale na
   importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
   distribuição negativa gravada. O motor reparte total negativo (`largestRemainder` com sinal, sem `-0`).
 - Painel: `GET /api/painel/estrutura` (`pendenciasEstrutura`) devolve carteiras ativas sem grupo, grupos ativos
   sem gerente e grupos sem principal, no escopo de agências do usuário.
-- `distribuicao_itens` guarda o gerente e a composição (`carteiras_json`) da geração; mudanças de grupo,
-  composição, gerente ou meta marcam a sugestão como desatualizada (pendência que impede enviar/validar).
+- `distribuicao_itens` guarda os responsáveis e a composição (`carteiras_json`) da geração; mudanças de grupo,
+  composição ou meta marcam a sugestão como desatualizada (pendência que impede enviar/validar), resolvida
+  regerando ou repactuando.
 - Fluxo por agência e ciclo (`fluxo_filial` + `fluxo_eventos`): RASCUNHO → ENVIADA (agência) → VALIDADA (GRD);
   DEVOLVER (GRD, motivo obrigatório) volta para RASCUNHO; REABRIR (planejamento) volta VALIDADA para RASCUNHO.
   Sem linha em `fluxo_filial` = RASCUNHO. O GRD pode validar direto um rascunho. Enviar exige agência com GRD.
@@ -229,6 +243,7 @@ usuário (a SPA não recarrega só com mudança de hash).
 | Enviar para validação | ✓ | — | — | ✓ |
 | Editar enviada, validar, devolver | ✓ | — | ✓ | — |
 | Reabrir agência validada | ✓ | ✓ | — | — |
+| Repactuar a partir de um mês (v1.8) | ✓ | ✓ | — | — |
 | Metas, parâmetros, cadastros, importação, exportação | ✓ | ✓ | — | — |
 | Usuários, auditoria, recarga de exemplo | ✓ | — | — | — |
 
@@ -298,8 +313,8 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3) não rodou num MySQL**: o MySQL portátil não estava mais na máquina.
-  Rodar `npm run test:mysql` antes de publicar.
+  cooperativa. **A v1.7.0 (esquema MySQL 3) e a v1.8.0 (esquema 4) não rodaram num MySQL**: o MySQL portátil não estava
+  mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; com muitas agências e latência alta até o MySQL, pode ficar lento.
 

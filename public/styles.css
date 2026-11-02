@@ -591,6 +591,10 @@ fieldset.campo legend { padding: 0; margin-bottom: 5px; }
 .grade .linha-grupo .col-nome { padding-left: 22px; font-weight: 400; line-height: 1.2; }
 .grupo-carteiras { font-family: var(--mono); }
 .grupo-equipe { display: block; color: var(--texto-3); font-size: 12px; }
+/* Repactuação (v1.8): meses pactuados e grupo que saiu do segmento ficam só para leitura. */
+.grade td.pactuado { background: var(--superficie-2); }
+.grade td.pactuado .cel { color: var(--texto-3); }
+.grade .linha-grupo.encerrado .col-nome { color: var(--texto-3); }
 .campo small.ajuda, .ajuda-campo { font-weight: 400; color: var(--texto-3); font-size: 12px; }
 
 /* ---------------- Interruptor claro/escuro (tema.js) ---------------- */

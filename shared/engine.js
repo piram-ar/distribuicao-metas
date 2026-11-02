@@ -167,3 +167,11 @@ export function ajustarMeses(mesesAtuais, novoAnual, pesosMes, passo = 1) {
   const base = sinal !== 0 && mesesAtuais.every((v) => v * sinal >= 0) ? mesesAtuais.map(Math.abs) : pesosMes;
   return largestRemainder(novoAnual, base, passo);
 }
+
+// Como ajustarMeses, numa distribuição repactuada a partir do mês `inicio` (1 = jan): os meses anteriores estão
+// pactuados e não mudam; a diferença vai só para os meses de `inicio` a dezembro.
+export function ajustarMesesDesde(mesesAtuais, novoAnual, pesosMes, inicio = 1, passo = 1) {
+  if (inicio <= 1) return ajustarMeses(mesesAtuais, novoAnual, pesosMes, passo);
+  const pactuados = mesesAtuais.slice(0, inicio - 1);
+  return [...pactuados, ...ajustarMeses(mesesAtuais.slice(inicio - 1), novoAnual - soma(pactuados), pesosMes.slice(inicio - 1), passo)];
+}

@@ -2,15 +2,14 @@ import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 import { pode } from './acesso.js';
 import {
-  calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma, aceitaNegativo,
+  calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma, aceitaNegativo, MESES,
 } from '../shared/engine.js';
 import { formatarComUnidade } from '../shared/numeros.js';
 import { PAPEIS } from './entidades.js';
 
 const agora = () => new Date().toISOString();
-// Só a troca de gerente desatualiza a sugestão. Assistente e promotor não mudam a meta do grupo: a Mesa mostra os
-// atuais do grupo, e a sugestão guarda os da geração apenas como registro.
-const naMeta = (papel) => papel === 'gerente';
+// A meta pertence ao grupo: trocar gerente, assistente ou promotor não desatualiza a sugestão. A Mesa mostra os
+// responsáveis atuais do grupo; a sugestão guarda os da geração apenas como registro.
 
 export async function obterCiclo(db, ano) {
   const ciclo = await db.get('SELECT * FROM ciclos WHERE ano = ?', ano);
@@ -82,11 +81,8 @@ async function carteirasSemGrupo(db, filialId, segmentoId) {
     AND grupo_carteira_id IS NULL ORDER BY codigo_carteira`, filialId, segmentoId)).map((c) => c.codigo_carteira);
 }
 
-// Calcula shares e sazonalidade por grupo de carteira e grava a distribuição em rascunho
-// (ajustado = sugerido), substituindo a anterior do mesmo par.
-export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
-  const ciclo = await obterCiclo(db, ano);
-  await exigirEdicao(db, ano, filialId, usuario);
+// Shares e sazonalidade de cada grupo de carteira do par, com a estrutura atual (base da geração e da repactuação).
+async function calcularSugestao(db, ciclo, ano, filialId, segmentoId, produtoId) {
   const meta = await buscarMeta(db, ano, filialId, segmentoId, produtoId);
   if (!meta) throw new ErroNegocio(404, 'Não há meta da Matriz para esta combinação de agência, segmento e produto.');
   const produto = await db.get('SELECT * FROM produtos WHERE id = ?', produtoId);
@@ -163,8 +159,6 @@ export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId
   const sazonalidade = calcularSazonalidade(medias, ciclo.curva_sazonalidade);
   if (sazonalidade.origem === 'LINEAR_SEM_HISTORICO') observacoes.push('Curva sazonal histórica indisponível: aplicada distribuição linear (1/12).');
 
-  const passo = passoDaUnidade(produto.unidade_medida);
-  const sugestao = sugerirDistribuicao(meta.valor_meta_anual, shares.map((s) => s.S), sazonalidade.pesos, passo);
   const parametros = {
     peso_historico_bp: ciclo.peso_historico_bp,
     peso_tamanho_carteira_bp: ciclo.peso_tamanho_carteira_bp,
@@ -172,36 +166,144 @@ export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId
     meses_historico: ciclo.meses_historico,
     pesos_efetivos: pesosEfetivos,
   };
+  // Um item por grupo atual, ainda sem os meses.
+  const linhas = grupos.map((g, i) => ({
+    grupo_carteira_id: g.id,
+    responsaveis: PAPEIS.map((p) => g[p.coluna]),
+    carteiras: g.carteiras.map((c) => c.id),
+    shares: [shares[i].H, shares[i].P, shares[i].S],
+    realizado12m: realizado12m.get(g.id) || 0,
+  }));
+  return { meta, produto, linhas, shares, sazonalidade, observacoes, parametros, passo: passoDaUnidade(produto.unidade_medida) };
+}
+
+// Grava os itens (um por grupo) com os 12 meses sugeridos e ajustados; a meta sugerida anual é a soma dos meses.
+async function gravarItens(db, distId, linhas) {
+  const meses = [];
+  for (const l of linhas) {
+    const { lastInsertRowid: itemId } = await db.run(`INSERT INTO distribuicao_itens
+      (distribuicao_id, grupo_carteira_id, ${PAPEIS.map((p) => p.coluna).join(', ')}, carteiras_json, share_historico, share_tamanho, share_final,
+        realizado_12m, meta_sugerida_anual)
+      VALUES (?, ?, ${PAPEIS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?)`, distId, l.grupo_carteira_id, ...l.responsaveis, JSON.stringify(l.carteiras),
+    ...l.shares, l.realizado12m, soma(l.sugeridos));
+    l.sugeridos.forEach((v, m) => meses.push([itemId, m + 1, v, l.ajustados[m]]));
+  }
+  await db.run(`INSERT INTO distribuicao_mensal (item_id, mes, valor_sugerido, valor_ajustado) VALUES ${meses.map(() => '(?, ?, ?, ?)').join(', ')}`,
+    ...meses.flat());
+}
+
+// Calcula shares e sazonalidade por grupo de carteira e grava a distribuição em rascunho
+// (ajustado = sugerido), substituindo a anterior do mesmo par. Numa distribuição repactuada, refaz só os meses a
+// partir do início da repactuação; os anteriores continuam como pactuados.
+export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
+  const ciclo = await obterCiclo(db, ano);
+  await exigirEdicao(db, ano, filialId, usuario);
+  const atual = await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+  if (atual && atual.mes_inicio > 1) return refazerDesde(db, ciclo, atual, atual.mes_inicio);
+  const base = await calcularSugestao(db, ciclo, ano, filialId, segmentoId, produtoId);
+  const sugestao = sugerirDistribuicao(base.meta.valor_meta_anual, base.shares.map((s) => s.S), base.sazonalidade.pesos, base.passo);
 
   return transacao(db, async () => {
     await db.run('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?', ano, filialId, segmentoId, produtoId);
     const { lastInsertRowid: distId } = await db.run(`INSERT INTO distribuicoes
         (ano_ciclo, filial_id, segmento_id, produto_id, meta_anual_base, parametros_json, sazonalidade_json, observacoes_json, gerada_em)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, ano, filialId, segmentoId, produtoId, meta.valor_meta_anual, JSON.stringify(parametros),
-    JSON.stringify(sazonalidade), JSON.stringify(observacoes), agora());
-    const meses = [];
-    for (const [i, g] of grupos.entries()) {
-      const s = shares[i];
-      const { lastInsertRowid: itemId } = await db.run(`INSERT INTO distribuicao_itens
-        (distribuicao_id, grupo_carteira_id, ${PAPEIS.map((p) => p.coluna).join(', ')}, carteiras_json, share_historico, share_tamanho, share_final,
-          realizado_12m, meta_sugerida_anual)
-        VALUES (?, ?, ${PAPEIS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?)`, distId, g.id, ...PAPEIS.map((p) => g[p.coluna]), JSON.stringify(g.carteiras.map((c) => c.id)),
-      s.H, s.P, s.S, realizado12m.get(g.id) || 0, sugestao[i].anual);
-      sugestao[i].meses.forEach((v, m) => meses.push([itemId, m + 1, v, v]));
-    }
-    await db.run(`INSERT INTO distribuicao_mensal (item_id, mes, valor_sugerido, valor_ajustado) VALUES ${meses.map(() => '(?, ?, ?, ?)').join(', ')}`,
-      ...meses.flat());
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, ano, filialId, segmentoId, produtoId, base.meta.valor_meta_anual, JSON.stringify(base.parametros),
+    JSON.stringify(base.sazonalidade), JSON.stringify(base.observacoes), agora());
+    await gravarItens(db, distId, base.linhas.map((l, i) => ({ ...l, sugeridos: sugestao[i].meses, ajustados: sugestao[i].meses })));
     return distId;
   });
 }
 
+// Refaz a distribuição a partir do mês `mes` com a estrutura atual: os meses anteriores ficam como pactuados
+// (ajustados) e o saldo da meta anual é repartido entre os grupos atuais do par, de `mes` a dezembro. Grupos que
+// saíram do par mantêm os meses pactuados e ficam zerados dali em diante. Com `motivo`, é uma repactuação: a versão
+// anterior fica guardada em distribuicao_versoes.
+async function refazerDesde(db, ciclo, dist, mes, { usuario = null, motivo = null } = {}) {
+  const base = await calcularSugestao(db, ciclo, dist.ano_ciclo, dist.filial_id, dist.segmento_id, dist.produto_id);
+  const antigos = await itensComMeses(db, dist.id);
+  const pactuados = (item) => item.ajustados.slice(0, mes - 1);
+  const congelado = soma(antigos.flatMap(pactuados));
+  const saldo = base.meta.valor_meta_anual - congelado;
+  const unidade = base.produto.unidade_medida;
+  if (saldo < 0 && !aceitaNegativo(base.produto)) {
+    throw new ErroNegocio(422, `Os meses já pactuados (até ${MESES[mes - 2]}) somam ${formatarComUnidade(congelado, unidade)}, mais que a meta anual de `
+      + `${formatarComUnidade(base.meta.valor_meta_anual, unidade)}, e o produto não aceita valores negativos. Revise a meta da Matriz ou repactue a partir de um mês anterior.`);
+  }
+  const sugestao = sugerirDistribuicao(saldo, base.shares.map((s) => s.S), base.sazonalidade.pesos.slice(mes - 1), base.passo);
+  const porGrupo = new Map(antigos.map((i) => [i.grupo_carteira_id, i]));
+  const linhas = base.linhas.map((l, i) => {
+    const antes = porGrupo.get(l.grupo_carteira_id);
+    const meses = [...(antes ? pactuados(antes) : new Array(mes - 1).fill(0)), ...sugestao[i].meses];
+    return { ...l, sugeridos: meses, ajustados: meses };
+  });
+  const atuais = new Set(base.linhas.map((l) => l.grupo_carteira_id));
+  for (const item of antigos.filter((i) => !atuais.has(i.grupo_carteira_id) && pactuados(i).some((v) => v !== 0))) {
+    const meses = [...pactuados(item), ...new Array(13 - mes).fill(0)];
+    linhas.push({
+      grupo_carteira_id: item.grupo_carteira_id, responsaveis: PAPEIS.map((p) => item[p.coluna]), carteiras: item.carteiras,
+      shares: [0, 0, 0], realizado12m: item.realizado_12m, sugeridos: meses, ajustados: meses,
+    });
+  }
+  const observacoes = [`Repactuada a partir de ${MESES[mes - 1]}: os meses anteriores seguem como pactuados `
+    + `(${formatarComUnidade(congelado, unidade)}) e o saldo de ${formatarComUnidade(saldo, unidade)} foi repartido entre `
+    + `${base.linhas.length} grupo(s) com a estrutura atual e a sazonalidade de ${MESES[mes - 1]} a Dez.`, ...base.observacoes];
+  const versao = motivo ? dist.versao + 1 : dist.versao;
+
+  return transacao(db, async () => {
+    if (motivo) {
+      const anterior = {
+        versao: dist.versao, mes_inicio: dist.mes_inicio, meta_anual_base: dist.meta_anual_base,
+        itens: antigos.map((i) => ({
+          grupo_id: i.grupo_carteira_id, ...Object.fromEntries(PAPEIS.map((p) => [p.coluna, i[p.coluna]])),
+          carteiras: i.carteiras, sugeridos: i.sugeridos, ajustados: i.ajustados,
+        })),
+      };
+      await db.run(`INSERT INTO distribuicao_versoes (distribuicao_id, versao, mes_inicio, motivo, anterior_json, criada_em, criada_por)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, dist.id, versao, mes, motivo, JSON.stringify(anterior), agora(), usuario);
+    }
+    await db.run(`UPDATE distribuicoes SET meta_anual_base = ?, parametros_json = ?, sazonalidade_json = ?, observacoes_json = ?,
+      mes_inicio = ?, versao = ?, atualizada_em = ? WHERE id = ?`, base.meta.valor_meta_anual, JSON.stringify(base.parametros),
+    JSON.stringify(base.sazonalidade), JSON.stringify(observacoes), mes, versao, agora(), dist.id);
+    await db.run('DELETE FROM distribuicao_mensal WHERE item_id IN (SELECT id FROM distribuicao_itens WHERE distribuicao_id = ?)', dist.id);
+    await db.run('DELETE FROM distribuicao_itens WHERE distribuicao_id = ?', dist.id);
+    await gravarItens(db, dist.id, linhas);
+    return dist.id;
+  });
+}
+
+// Repactuação no meio do ciclo (grupo novo, carteiras transferidas, meta revisada): refaz a distribuição do par a
+// partir do mês informado e devolve a agência para o rascunho, para passar de novo por envio e validação.
+export async function repactuarDistribuicao(db, ano, filialId, segmentoId, produtoId, mes, { usuario = null, motivo = '' } = {}) {
+  const ciclo = await obterCiclo(db, ano);
+  const texto = String(motivo ?? '').trim().slice(0, 1000);
+  if (!texto) throw new ErroNegocio(422, 'Informe o motivo da repactuação (ex.: novo grupo de carteira, carteiras transferidas).');
+  const m = Number(mes);
+  if (!Number.isInteger(m) || m < 2 || m > 12) {
+    throw new ErroNegocio(422, 'Escolha o mês de início da repactuação entre fevereiro e dezembro (para refazer o ano todo, regere a sugestão).');
+  }
+  const dist = await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+  if (!dist) throw new ErroNegocio(404, 'Gere a distribuição deste segmento e produto antes de repactuar.');
+  if (m < dist.mes_inicio) {
+    throw new ErroNegocio(422, `A distribuição já foi repactuada a partir de ${MESES[dist.mes_inicio - 1]}: os meses anteriores estão pactuados e não podem ser refeitos.`);
+  }
+  await transacao(db, async () => {
+    await refazerDesde(db, ciclo, dist, m, { usuario, motivo: texto });
+    if ((await fluxoDaFilial(db, ano, filialId)).status !== 'RASCUNHO') {
+      const par = await db.get(`SELECT s.nome AS segmento, p.nome AS produto FROM segmentos s, produtos p WHERE s.id = ? AND p.id = ?`, segmentoId, produtoId);
+      await gravarFluxo(db, ano, filialId, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null },
+        'REABRIR', usuario, `Repactuação de ${par.segmento} · ${par.produto} a partir de ${MESES[m - 1]}: ${texto}`.slice(0, 1000));
+    }
+  });
+  return carregarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+}
+
 async function itensComMeses(db, distId) {
-  // Gerente gravado na geração (p_gerente); assistente e promotor atuais do grupo. <papel>_atual_id = atual do grupo.
+  // Responsáveis atuais do grupo (<papel>_atual_id, nome e matrícula); i.<coluna> = os da geração (registro).
   const itens = await db.all(`SELECT i.*, g.nome AS grupo_nome,
       ${PAPEIS.map(({ papel, coluna }) => `g.${coluna} AS ${papel}_atual_id, p_${papel}.nome AS ${papel}_nome, p_${papel}.matricula AS ${papel}_matricula`).join(',\n      ')}
     FROM distribuicao_itens i
     JOIN grupos_carteira g ON g.id = i.grupo_carteira_id
-    ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN ${tabela} p_${papel} ON p_${papel}.id = ${naMeta(papel) ? 'i' : 'g'}.${coluna}`).join('\n    ')}
+    ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN ${tabela} p_${papel} ON p_${papel}.id = g.${coluna}`).join('\n    ')}
     WHERE i.distribuicao_id = ? ORDER BY p_gerente.nome IS NULL, p_gerente.nome, g.nome`, distId);
   const meses = await db.all(`SELECT m.* FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id
     WHERE i.distribuicao_id = ?`, distId);
@@ -219,8 +321,10 @@ async function motivosDesatualizacao(db, dist, itens, meta, unidade) {
   const motivos = [];
   const atuais = new Map((await gruposDoPar(db, dist.filial_id, dist.segmento_id)).map((g) => [g.id, g]));
   const naDistribuicao = new Map(itens.map((i) => [i.grupo_carteira_id, i]));
+  // Grupo que saiu do par numa repactuação: fica só com os meses pactuados (zerado a partir do início) e não pesa.
+  const encerrado = (i) => dist.mes_inicio > 1 && i.ajustados.slice(dist.mes_inicio - 1).every((v) => v === 0);
   const novos = [...atuais.keys()].filter((id) => !naDistribuicao.has(id)).length;
-  const removidos = [...naDistribuicao.keys()].filter((id) => !atuais.has(id)).length;
+  const removidos = [...naDistribuicao].filter(([id, i]) => !atuais.has(id) && !encerrado(i)).length;
   if (novos) motivos.push(`${novos} grupo(s) de carteira ativo(s) do segmento não constam da distribuição.`);
   if (removidos) motivos.push(`${removidos} grupo(s) da distribuição foram inativados, ficaram sem carteiras ou mudaram de segmento.`);
   let recompostos = 0;
@@ -230,16 +334,10 @@ async function motivosDesatualizacao(db, dist, itens, meta, unidade) {
     if (g && ordenar(g.carteiras.map((c) => c.id)) !== ordenar(item.carteiras)) recompostos++;
   }
   if (recompostos) motivos.push(`${recompostos} grupo(s) tiveram carteiras incluídas ou retiradas após a geração.`);
-  let trocas = 0;
-  for (const { papel, coluna, rotulo } of PAPEIS.filter((p) => naMeta(p.papel))) {
-    const n = itens.filter((i) => atuais.has(i.grupo_carteira_id) && (i[`${papel}_atual_id`] ?? null) !== (i[coluna] ?? null)).length;
-    if (n) motivos.push(`${n} grupo(s) mudaram de ${rotulo.toLowerCase()} após a geração.`);
-    trocas += n;
-  }
   if (meta && meta.valor_meta_anual !== dist.meta_anual_base) {
     motivos.push(`A meta da Matriz mudou de ${formatarComUnidade(dist.meta_anual_base, unidade)} para ${formatarComUnidade(meta.valor_meta_anual, unidade)} após a geração.`);
   }
-  return { motivos, estrutural: novos + removidos + recompostos + trocas > 0 };
+  return { motivos, estrutural: novos + removidos + recompostos > 0, atuais };
 }
 
 export async function carregarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
@@ -253,6 +351,9 @@ export async function carregarDistribuicao(db, ano, filialId, segmentoId, produt
   const produto = await db.get('SELECT * FROM produtos WHERE id = ?', produtoId);
   const itens = await itensComMeses(db, dist.id);
   const codigos = new Map((await db.all('SELECT id, codigo_carteira, nome FROM carteiras WHERE filial_id = ?', filialId)).map((c) => [c.id, c]));
+  const { atuais, ...desatualizacao } = await motivosDesatualizacao(db, dist, itens, meta, produto.unidade_medida);
+  const repactuacoes = await db.all(`SELECT versao, mes_inicio, motivo, criada_em, criada_por FROM distribuicao_versoes
+    WHERE distribuicao_id = ? ORDER BY versao DESC`, dist.id);
   return {
     id: dist.id,
     fluxo: await fluxoDaFilial(db, ano, filialId),
@@ -267,14 +368,18 @@ export async function carregarDistribuicao(db, ano, filialId, segmentoId, produt
     observacoes: JSON.parse(dist.observacoes_json),
     gerada_em: dist.gerada_em,
     atualizada_em: dist.atualizada_em,
-    desatualizacao: await motivosDesatualizacao(db, dist, itens, meta, produto.unidade_medida),
+    mes_inicio: dist.mes_inicio,
+    versao: dist.versao,
+    repactuacoes,
+    desatualizacao,
     itens: itens.map((i) => ({
       item_id: i.id,
       grupo_id: i.grupo_carteira_id,
       grupo_nome: i.grupo_nome,
+      encerrado: !atuais.has(i.grupo_carteira_id),
       carteiras: i.carteiras.map((id) => codigos.get(id)).filter(Boolean),
       ...Object.fromEntries(PAPEIS.flatMap(({ papel, coluna }) => [
-        [coluna, naMeta(papel) ? i[coluna] : i[`${papel}_atual_id`]], [`${papel}_nome`, i[`${papel}_nome`]], [`${papel}_matricula`, i[`${papel}_matricula`]],
+        [coluna, i[`${papel}_atual_id`]], [`${papel}_nome`, i[`${papel}_nome`]], [`${papel}_matricula`, i[`${papel}_matricula`]],
       ])),
       share_historico: i.share_historico,
       share_tamanho: i.share_tamanho,
@@ -316,6 +421,10 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
     if (meses.some((v) => v % passo !== 0)) throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: produto medido em quantidade aceita apenas unidades inteiras.`);
     if (!negativos && meses.some((v) => v < 0)) {
       throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: o produto não aceita valores negativos (opção "Aceita números negativos" no cadastro do produto).`);
+    }
+    if (meses.slice(0, dist.mes_inicio - 1).some((v, m) => v !== item.ajustados[m])) {
+      throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: os meses até ${MESES[dist.mes_inicio - 2]} já foram pactuados e não podem mudar `
+        + `(distribuição repactuada a partir de ${MESES[dist.mes_inicio - 1]}).`);
     }
     const anual = soma(meses);
     if (violaLimite(anual, item.meta_sugerida_anual, ciclo.percentual_max_variacao_gn_bp)) {
@@ -406,7 +515,7 @@ export async function resumoFilial(db, ano, filialId) {
     else {
       if (p.delta !== 0) pendencias.push(`${nome}: ${p.delta > 0 ? 'saldo a distribuir' : 'excedente'} de ${formatarComUnidade(Math.abs(p.delta), p.unidade_medida)}.`);
       if (p.violacoes) pendencias.push(`${nome}: ${p.violacoes} grupo(s) fora da alçada.`);
-      if (p.desatualizada) pendencias.push(`${nome}: estrutura de grupos e carteiras mudou — regere a sugestão.`);
+      if (p.desatualizada) pendencias.push(`${nome}: estrutura de grupos e carteiras mudou — regere a sugestão ou repactue a partir do mês da mudança.`);
     }
   }
   const semPendencias = pendencias.length === 0;

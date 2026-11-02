@@ -1,15 +1,17 @@
 // Dados de exemplo: cooperativa com 2 agências (sob o mesmo GRD), 3 segmentos, 5 gerentes de negócio,
 // 2 assistentes e 2 promotores de negócios, 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos, 24 meses de histórico
 // (out/2024 a set/2026), posição em 30/09/2026 e metas da Matriz para o ciclo 2027.
+// Mais o ciclo 2026 em andamento (simulado), com trocas no meio do ano: ver simularCicloEmAndamento.
 // Gerador pseudoaleatório com semente fixa.
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { abrirBanco, transacao } from './db.js';
 import { registrarVinculo } from './vinculos.js';
+import { resumoFilial, validarFilial, repactuarDistribuicao } from './mesa.js';
 import { somarAnoMes } from '../shared/engine.js';
 
 const TABELAS = [
-  'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
+  'distribuicao_versoes', 'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
   'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos',
   'vinculos_carteira_grupo', 'vinculos_grupo_gerente', 'vinculos_filial_grd',
   'vinculos_gerente_filial', 'vinculos_gerente_segmento', 'vinculos_gerente_situacao', 'vinculos_grd_situacao',
@@ -21,6 +23,8 @@ const TABELAS = [
 const INICIO_VINCULOS = '2024-10-01';
 
 export const ANO_CICLO_EXEMPLO = 2027;
+// Ciclo do ano corrente dos dados de exemplo, já validado e com movimentações no meio do ano.
+export const ANO_CICLO_ANDAMENTO = 2026;
 
 export async function bancoVazio(db) {
   return (await db.get('SELECT COUNT(*) AS n FROM filiais')).n === 0;
@@ -225,7 +229,54 @@ export async function popularSeed(db) {
         }
       }
     }
+
+    await simularCicloEmAndamento(db, { filial, seg, gn, an });
   });
+}
+
+// Ciclo 2026 em andamento (cenário simulado de meio de ano):
+//  1. Metas da Matriz de 2026 (92% das de 2027), sugestão gerada com a estrutura do início do ano e validada pelo GRD.
+//  2. 01/04/2026: a agência 0102 contrata a gerente Fernanda Lima, que assume o grupo Empresas Vale Norte do Diego.
+//     A meta segue o grupo: não há repactuação, e o Power BI atribui a meta de abril em diante à Fernanda.
+//  3. 01/07/2026: novo grupo Varejo Vale Digital (Diego, com o assistente Gustavo) recebe a carteira C0102-02, que sai
+//     do Varejo Vale Norte. O planejamento repactua PF Varejo da 0102 a partir de julho: jan a jun ficam como
+//     pactuados e o saldo é repartido entre os dois grupos. A agência 0102 volta para o rascunho (enviar e validar de novo).
+async function simularCicloEmAndamento(db, { filial, seg, gn, an }) {
+  const ano = ANO_CICLO_ANDAMENTO;
+  const agora = new Date().toISOString();
+  const em = (inicio) => ({ inicio, usuario: 'dados de exemplo' });
+  await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
+    VALUES (?, 1500, 6000, 4000, 'HISTORICA', 12, ?)`, ano, agora);
+  await db.run(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
+    SELECT ?, m.filial_id, m.segmento_id, m.produto_id,
+      CASE WHEN p.unidade_medida = 'QUANTIDADE' THEN ROUND(m.valor_meta_anual * 0.92 / 100) * 100 ELSE ROUND(m.valor_meta_anual * 0.92 / 100000) * 100000 END, ?
+    FROM metas_matriz m JOIN produtos p ON p.id = m.produto_id WHERE m.ano_ciclo = ?`, ano, agora, ANO_CICLO_EXEMPLO);
+  for (const f of Object.values(filial)) {
+    await resumoFilial(db, ano, f); // gera as sugestões com a estrutura de janeiro
+    await validarFilial(db, ano, f, 'grd@exemplo.coop');
+  }
+
+  const fernanda = (await db.run('INSERT INTO gerentes (matricula, nome, email, filial_id, segmento_principal_id) VALUES (?, ?, ?, ?, ?)',
+    '20641', 'Fernanda Lima', 'fernanda.lima@coop.exemplo', filial.F2, seg.PJ)).lastInsertRowid;
+  await registrarVinculo(db, 'gerente_filial', fernanda, filial.F2, em('2026-04-01'));
+  await registrarVinculo(db, 'gerente_segmento', fernanda, seg.PJ, em('2026-04-01'));
+  await registrarVinculo(db, 'gerente_situacao', fernanda, 'ATIVO', em('2026-04-01'));
+  const empresas = await db.get("SELECT id FROM grupos_carteira WHERE nome = 'Empresas Vale Norte'");
+  await registrarVinculo(db, 'grupo_gerente', empresas.id, fernanda, em('2026-04-01'));
+
+  const digital = (await db.run('INSERT INTO grupos_carteira (nome, filial_id, segmento_id) VALUES (?, ?, ?)',
+    'Varejo Vale Digital', filial.F2, seg.PF)).lastInsertRowid;
+  await registrarVinculo(db, 'grupo_gerente', digital, gn.DIEGO, em('2026-07-01'));
+  await registrarVinculo(db, 'grupo_assistente', digital, an.GUSTAVO, em('2026-07-01'));
+  const carteira = await db.get("SELECT id FROM carteiras WHERE codigo_carteira = 'C0102-02'");
+  await registrarVinculo(db, 'carteira_grupo', carteira.id, digital, em('2026-07-01'));
+
+  for (const { produto_id: produto } of await db.all('SELECT produto_id FROM metas_matriz WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ?',
+    ano, filial.F2, seg.PF)) {
+    await repactuarDistribuicao(db, ano, filial.F2, seg.PF, produto, 7, {
+      usuario: 'master@exemplo.coop', motivo: 'Novo grupo Varejo Vale Digital em 01/07/2026, com a carteira C0102-02 vinda do Varejo Vale Norte.',
+    });
+  }
 }
 
 // Usuários para testar os perfis no login simulado (desenvolvimento). Os vínculos com agências e
@@ -271,5 +322,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const db = await abrirBanco(banco);
   await popularSeed(db);
   await db.fechar();
-  console.log(`Banco ${banco.descricao} recriado com os dados de exemplo (ciclo 2027).`);
+  console.log(`Banco ${banco.descricao} recriado com os dados de exemplo (ciclos 2026 e 2027).`);
 }

@@ -95,13 +95,12 @@ test('mesa e exportação: só a troca de gerente desatualiza a sugestão; assis
   const parDepois = (await mesa.resumoFilial(db, ANO, f1)).pares.find((p) => p.segmento_id === par.segmento_id && p.produto_id === par.produto_id);
   assert.equal(parDepois.desatualizada, false);
 
-  // A troca de gerente continua desatualizando.
-  const outro = await um(db, "SELECT id FROM gerentes WHERE filial_id = ? AND status = 'ATIVO' AND id <> ?", f1, centro.gerente_id);
+  // v1.8: a troca de gerente também não desatualiza (a meta segue o grupo); a Mesa já mostra o novo gerente.
+  const outro = await um(db, "SELECT id, nome FROM gerentes WHERE filial_id = ? AND status = 'ATIVO' AND id <> ?", f1, centro.gerente_id);
   await cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...(await grupo(db, 'Varejo Urbano Centro')), gerente_id: outro.id });
   dist = await mesa.carregarDistribuicao(db, ANO, f1, par.segmento_id, par.produto_id);
-  assert.deepEqual(dist.desatualizacao.motivos, ['1 grupo(s) mudaram de gerente de negócios após a geração.']);
-  dist = await mesa.regerarDistribuicao(db, ANO, f1, par.segmento_id, par.produto_id);
   assert.deepEqual(dist.desatualizacao.motivos, []);
+  assert.equal(dist.itens.find((i) => i.grupo_nome === 'Varejo Urbano Centro').gerente_nome, outro.nome);
 
   // Bases do Power BI: históricos de cada papel e as colunas dos três responsáveis no realizado e nas metas.
   const tipos = listarExportacoes().map((e) => e.tipo);
