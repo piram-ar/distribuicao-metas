@@ -3,7 +3,7 @@
 Este arquivo guarda o contexto e as decisões que não ficam óbvias lendo o código. Leia antes de alterar o
 projeto e atualize-o junto com qualquer mudança de regra, arquitetura ou processo. O histórico de versões e
 das decisões está em [docs/HISTORICO.md](docs/HISTORICO.md); o usuário final usa o [README](README.md) e a TI o
-[docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md) (produção) ou o [INSTALACAO.md](INSTALACAO.md) (Windows).
+[docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md) (produção; pipeline do GitLab em [docs/GITLAB-CI.md](docs/GITLAB-CI.md)) ou o [INSTALACAO.md](INSTALACAO.md) (Windows).
 
 ## O que é
 

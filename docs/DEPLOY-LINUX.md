@@ -350,6 +350,8 @@ feitas depois do backup são perdidas.
 
 ### 8.4 Pela pipeline do GitLab (deploy a cada push na main)
 
+Passo a passo da configuração (GitLab, runner e servidor): [GITLAB-CI.md](GITLAB-CI.md).
+
 O `.gitlab-ci.yml` da raiz faz, num runner **Rocky Linux** com executor **shell** (bash), numa máquina separada da produção:
 - em todo branch que não é a `main`: `npm ci` e os testes;
 - na `main`: `npm ci` e o pacote Linux (`deploy/empacotar-linux.mjs`, que só gera o pacote se os testes passarem).
