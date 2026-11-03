@@ -348,6 +348,62 @@ feitas depois do backup são perdidas.
 - **SQLite**: `sudo -u metas cp /var/lib/distribuicao-metas/backups/metas-<AAAAMMDD-HHMMSS>.db /var/lib/distribuicao-metas/metas.db`.
   O mais recente é o feito antes da atualização: `ls -t /var/lib/distribuicao-metas/backups/ | head -3`.
 
+### 8.4 Pela pipeline do GitLab (deploy a cada push na main)
+
+O `.gitlab-ci.yml` da raiz faz, num runner **Windows** (executor shell, PowerShell):
+- em todo branch que não é a `main`: `npm ci` e os testes;
+- na `main`: `npm ci` e o pacote Linux (`deploy/empacotar-linux.mjs`, que só gera o pacote se os testes passarem).
+  O pacote fica 30 dias como artefato do job;
+- na `main`, com `DEPLOY_SSH` definida: o deploy (`node deploy/publicar.mjs --sem-pacote`), que envia o pacote, o
+  `.sha256` e o `metas-atualizar` por `scp` e roda o `metas-atualizar` no servidor. Um deploy por vez
+  (`resource_group`); o histórico fica em Operate → Environments → producao.
+
+Por padrão a pipeline usa o **modo só aplicação** (`DEPLOY_MODO=aplicacao`, `metas-atualizar --so-aplicacao`): copia
+`app/` para `releases/<versão>`, faz o backup do SQLite (se for o caso), troca o link `current`, reinicia o serviço e
+confere a saúde e a versão, voltando para a anterior se a nova não subir. **Não** mexe nas unidades do systemd, no
+`metas.env`, no usuário de serviço, no Apache, no SELinux nem no `metas-admin`: o que foi ajustado à mão no servidor
+fica como está. Reenviar a mesma versão (push na `main` sem mudar o `version` do `package.json`) substitui a pasta
+dela, guardando a anterior até a nova responder. `DEPLOY_MODO=completo` roda o `instalar.sh`, como o 8.1.
+
+**Runner (máquina Windows):** Node.js 22.13+ no PATH da conta do serviço do runner, Git, o cliente OpenSSH do Windows
+(`ssh` e `scp`, que vêm no Windows 10+) e acesso ao registro do npm (para o `npm ci` baixar o `mysql2`). Registre o
+runner com uma tag (padrão `windows`; outra tag: variável `METAS_RUNNER_TAG`).
+
+**Servidor:** o usuário do SSH deve ser root ou ter `sudo` **sem senha** (a pipeline não tem terminal para digitá-la).
+Exemplo restrito ao necessário, em `/etc/sudoers.d/metas-deploy` (`visudo -f`):
+
+```
+deploy ALL=(root) NOPASSWD: /usr/bin/bash /var/tmp/metas-atualizar-*
+```
+
+Como o próprio usuário `deploy` envia o script, essa regra equivale a dar root a ele: guarde a chave só nas variáveis
+de CI/CD e use um usuário exclusivo para o deploy.
+
+**Variáveis de CI/CD** (Settings → CI/CD → Variables; marque *Protected*, para só a `main` usar):
+
+| Variável | Tipo | Obrigatória | Conteúdo |
+|---|---|:-:|---|
+| `DEPLOY_SSH` | Variable | ✓ | `usuario@servidor` (sem ela, o job de deploy não aparece) |
+| `DEPLOY_SSH_CHAVE` | **File** | ✓ | chave privada do SSH, sem senha (só deste deploy; a pública no `authorized_keys` do servidor) |
+| `DEPLOY_SSH_KNOWN_HOSTS` | **File** | ✓ | chave do servidor: saída de `ssh-keyscan -p <porta> <servidor>`, conferida com o administrador do servidor |
+| `DEPLOY_SSH_PORTA` | Variable | | porta do SSH (padrão 22) |
+| `DEPLOY_PASTA` | Variable | | pasta temporária no servidor (padrão `/var/tmp`) |
+| `DEPLOY_PREFIXO` | Variable | | pasta com `releases/` e `current` (padrão `/opt/distribuicao-metas`) |
+| `DEPLOY_SERVICO` | Variable | | serviço systemd (padrão `distribuicao-metas`) |
+| `DEPLOY_ENV_ARQUIVO` | Variable | | variáveis da aplicação (padrão `/etc/distribuicao-metas/metas.env`) |
+| `DEPLOY_URL_SAUDE` | Variable | | `http://127.0.0.1:<porta>/<subpasta>/api/saude` (padrão: montado com `PORT` e `PUBLIC_URL` do arquivo acima; obrigatória se ele não existir) |
+| `DEPLOY_BACKUP_CONFIRMADO` | Variable | MySQL | `sim` = o backup do MySQL é rotina do DBA e não precisa de confirmação a cada deploy |
+| `DEPLOY_MODO` | Variable | | `aplicacao` (padrão na pipeline) ou `completo` |
+| `METAS_RUNNER_TAG` | Variable | | tag do runner (padrão `windows`) |
+
+Com MySQL e sem `DEPLOY_BACKUP_CONFIRMADO=sim`, o deploy para antes de mexer em qualquer coisa ("confirme o backup
+com o DBA"). Nesse caso, depois da confirmação, defina a variável e rode o job de novo (Retry). Versões que
+alteram as tabelas estão marcadas no [HISTORICO](HISTORICO.md) ("esquema MySQL").
+
+Se o deploy falhar depois do envio, o pacote fica em `DEPLOY_PASTA` no servidor, e o log do job mostra o comando
+para repetir à mão. Para voltar uma versão, use o 8.3, com as mesmas opções se o servidor foge do padrão
+(`sudo metas-atualizar --voltar --prefixo <pasta> --servico <nome> --env <arquivo>`).
+
 ## 9. Backup
 
 **MySQL**: o backup é do servidor de banco, na rotina do DBA (sugestão de `mysqldump` em [MYSQL.md](MYSQL.md),

@@ -1,0 +1,57 @@
+# Pipeline do GitLab interno: testes em todo branch; na main, pacote Linux (com os testes) e deploy em produção.
+# Runner Windows (executor shell, PowerShell) com Node.js 22.13+, Git e o cliente OpenSSH do Windows.
+# Variáveis de CI/CD (Settings → CI/CD → Variables) e passo a passo: docs/DEPLOY-LINUX.md, seção 8.4.
+
+variables:
+  METAS_RUNNER_TAG: windows   # tag do runner; a variável de CI/CD de mesmo nome tem precedência
+  DEPLOY_MODO: aplicacao      # só troca a aplicação e reinicia o serviço (systemd, Apache e metas.env intocados)
+  GIT_DEPTH: "20"
+
+default:
+  tags:
+    - $METAS_RUNNER_TAG
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH
+
+stages:
+  - testes
+  - pacote
+  - deploy
+
+testes:
+  stage: testes
+  rules:
+    - if: $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
+  script:
+    - node --version
+    - npm.cmd ci --no-audit --no-fund
+    - npm.cmd test
+
+# Na main os testes rodam aqui: o empacotar-linux.mjs só gera o pacote se todos passarem.
+pacote:
+  stage: pacote
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - node --version
+    - npm.cmd ci --no-audit --no-fund
+    - node deploy/empacotar-linux.mjs
+  artifacts:
+    name: distribuicao-metas-$CI_COMMIT_SHORT_SHA
+    paths:
+      - dist/*-linux.tar.gz
+      - dist/*-linux.tar.gz.sha256
+    expire_in: 30 days
+
+deploy-producao:
+  stage: deploy
+  needs: [pacote]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $DEPLOY_SSH
+  resource_group: producao    # um deploy por vez
+  environment:
+    name: producao
+  script:
+    - node deploy/publicar.mjs --sem-pacote

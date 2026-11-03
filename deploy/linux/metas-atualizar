@@ -6,13 +6,23 @@
 #   sudo metas-atualizar /var/tmp/distribuicao-metas-1.6.2-linux.tar.gz   (o .sha256 precisa estar ao lado)
 #   sudo metas-atualizar --backup-confirmado <pacote>   MySQL: o DBA já confirmou o backup (não pergunta)
 #   sudo metas-atualizar --voltar [versão]              volta para a versão anterior (ou a informada) em releases/
+#   sudo metas-atualizar --so-aplicacao <pacote>        troca só a pasta da aplicação e reinicia o serviço, sem o
+#                                                       instalar.sh (servidor com systemd/Apache ajustados à mão)
+# Servidor fora do padrão (valem também para o --voltar):
+#   --prefixo <pasta>  pasta com releases/ e o link current (padrão /opt/distribuicao-metas)
+#   --servico <nome>   serviço systemd (padrão distribuicao-metas)
+#   --env <arquivo>    variáveis da aplicação (padrão /etc/distribuicao-metas/metas.env)
+#   --saude <url>      endereço local do /api/saude (padrão: montado com PORT e PUBLIC_URL do --env)
 #
-# O "npm run deploy" (deploy/publicar.mjs) envia o pacote e chama este script. Guia: docs/DEPLOY-LINUX.md, seção 8.
+# O "npm run deploy" e a pipeline do GitLab (deploy/publicar.mjs) enviam o pacote e chamam este script.
+# Guia: docs/DEPLOY-LINUX.md, seção 8 (8.4: pipeline).
 set -euo pipefail
 
 APP=distribuicao-metas
 PREFIXO=/opt/distribuicao-metas
 ENVFILE=/etc/distribuicao-metas/metas.env
+SAUDE=""
+MANTER_VERSOES=3
 
 msg() { printf '\n==> %s\n' "$*"; }
 aviso() { printf 'AVISO: %s\n' "$*" >&2; }
@@ -20,24 +30,39 @@ falha() { printf '\nERRO: %s\n' "$*" >&2; exit 1; }
 
 BACKUP_OK=0
 VOLTAR=0
+SO_APLICACAO=0
 PACOTE=""
+valor() { [ -n "${2:-}" ] || falha "Informe o valor de $1."; printf '%s' "$2"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --backup-confirmado) BACKUP_OK=1; shift ;;
     --voltar) VOLTAR=1; shift ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --so-aplicacao) SO_APLICACAO=1; shift ;;
+    --prefixo) PREFIXO=$(valor "$@"); PREFIXO=${PREFIXO%/}; shift 2 ;;
+    --servico) APP=$(valor "$@"); shift 2 ;;
+    --env) ENVFILE=$(valor "$@"); shift 2 ;;
+    --saude) SAUDE=$(valor "$@"); shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     -*) falha "Opção desconhecida: $1 (use --help)" ;;
     *) [ -z "$PACOTE" ] || falha "Informe um pacote só."; PACOTE="$1"; shift ;;
   esac
 done
 
 [ "$(id -u)" -eq 0 ] || falha "Execute como root: sudo metas-atualizar $*"
-[ -f "$ENVFILE" ] || falha "$ENVFILE não encontrado: a primeira instalação é feita com o instalar.sh (docs/DEPLOY-LINUX.md, seção 4)."
+if [ ! -f "$ENVFILE" ]; then
+  # Sem o arquivo de variáveis só dá para seguir no modo "só aplicação", com o endereço de saúde informado.
+  [ "$SO_APLICACAO$VOLTAR" != "00" ] && [ -n "$SAUDE" ] \
+    || falha "$ENVFILE não encontrado: informe --env (ou --saude no modo --so-aplicacao); a primeira instalação é feita com o instalar.sh (docs/DEPLOY-LINUX.md, seção 4)."
+  ENVFILE=/dev/null
+fi
+[ -d "$PREFIXO/releases" ] || falha "$PREFIXO/releases não encontrado: confira --prefixo (a primeira instalação é feita com o instalar.sh)."
 
 ler_env() { sed -n "s/^$1=//p" "$ENVFILE" | tail -1 | tr -d '\r'; }
-PORTA=$(ler_env PORT); PORTA=${PORTA:-3000}
-BASE=$(ler_env PUBLIC_URL | sed -E 's#^[a-zA-Z]+://[^/]+##; s#/+$##')
-SAUDE="http://127.0.0.1:$PORTA$BASE/api/saude"
+if [ -z "$SAUDE" ]; then
+  PORTA=$(ler_env PORT); PORTA=${PORTA:-3000}
+  BASE=$(ler_env PUBLIC_URL | sed -E 's#^[a-zA-Z]+://[^/]+##; s#/+$##')
+  SAUDE="http://127.0.0.1:$PORTA$BASE/api/saude"
+fi
 
 # Espera a aplicação responder (até 30 s) e imprime a versão que está no ar.
 versao_no_ar() {
@@ -107,10 +132,54 @@ TEMP=$(mktemp -d /var/tmp/metas-atualizar.XXXXXX)
 trap 'rm -rf "$TEMP"' EXIT
 msg "Extraindo em $TEMP"
 tar -xzf "$PACOTE" -C "$TEMP" --no-same-owner
-[ -f "$TEMP/distribuicao-metas-$VERSAO/deploy/instalar.sh" ] || falha "Pacote sem deploy/instalar.sh."
+EXTRAIDO="$TEMP/distribuicao-metas-$VERSAO"
+[ -f "$EXTRAIDO/deploy/instalar.sh" ] && [ -f "$EXTRAIDO/app/server.js" ] || falha "Pacote incompleto (deploy/instalar.sh ou app/server.js)."
+
+# Só a aplicação: copia app/ para releases/<versão>, troca o link current e reinicia o serviço. Não mexe no systemd,
+# no metas.env, no usuário de serviço, no Apache nem no metas-admin. Reenviar a mesma versão guarda a pasta que
+# estava no ar em <versão>.anterior, para a volta automática.
+# Chamada dentro de um "if" (onde o set -e não vale): cada passo confere o próprio erro.
+so_aplicacao() {
+  local destino="$PREFIXO/releases/$VERSAO" dono db copia
+  rm -rf "$destino.novo" "$destino.anterior"
+  cp -r "$EXTRAIDO/app" "$destino.novo" && chown -R root:root "$destino.novo" && chmod -R u=rwX,go=rX "$destino.novo" \
+    || { aviso "Falha ao copiar a aplicação para $destino.novo."; return 1; }
+  if command -v restorecon >/dev/null; then restorecon -RF "$destino.novo" || true; fi
+  systemctl stop "$APP" 2>/dev/null || true
+  db=$(ler_env DB_PATH)
+  if [ "$(ler_env DB_CLIENT)" != "mysql" ] && [ -n "$db" ] && [ -f "$db" ]; then
+    # SQLite: cópia do banco com o serviço parado (a versão nova pode atualizar as tabelas).
+    dono=$(stat -c %U:%G "$db")
+    copia="$(dirname "$db")/backups/$(basename "$db" .db)-antes-$VERSAO-$(date +%Y%m%d-%H%M%S).db"
+    install -d -o "${dono%%:*}" -g "${dono##*:}" -m 750 "$(dirname "$db")/backups" && cp -p "$db" "$copia" \
+      || { aviso "Backup do SQLite falhou: nada foi trocado."; return 1; }
+    msg "Backup do SQLite: $copia"
+  fi
+  if [ -d "$destino" ]; then
+    [ "$ATUAL" = "$(readlink -f "$destino")" ] && ATUAL="$ATUAL.anterior"
+    mv "$destino" "$destino.anterior" || return 1
+    RENOMEADA="$destino"
+  fi
+  mv "$destino.novo" "$destino" && ln -sfn "$destino" "$PREFIXO/current" || return 1
+  systemctl start "$APP" || return 1
+  versao_no_ar >/dev/null || { journalctl -u "$APP" -n 30 --no-pager || true; return 1; }
+}
 
 [ -n "$ATUAL" ] && msg "Versão ativa: $(basename "$ATUAL") → nova: $VERSAO"
-if ! bash "$TEMP/distribuicao-metas-$VERSAO/deploy/instalar.sh"; then
+if [ "$SO_APLICACAO" = 1 ]; then
+  msg "Modo só aplicação: $PREFIXO/releases/$VERSAO, serviço $APP"
+  INSTALAR=so_aplicacao
+else
+  INSTALAR="bash $EXTRAIDO/deploy/instalar.sh"
+fi
+RENOMEADA=""
+if ! $INSTALAR; then
+  if [ -n "$RENOMEADA" ] && [ -d "$RENOMEADA.anterior" ]; then
+    # Mesma versão reenviada: a pasta que estava no ar volta ao nome original.
+    systemctl stop "$APP" 2>/dev/null || true
+    rm -rf "$RENOMEADA" && mv "$RENOMEADA.anterior" "$RENOMEADA"
+    [ "$ATUAL" = "$(readlink -f "$RENOMEADA").anterior" ] && ATUAL=$(readlink -f "$RENOMEADA")
+  fi
   if [ -n "$ATUAL" ] && [ -d "$ATUAL" ]; then
     msg "A versão $VERSAO não subiu: voltando para $(basename "$ATUAL")"
     ativar "$ATUAL"
@@ -125,6 +194,13 @@ fi
 
 NO_AR=$(versao_no_ar) || falha "A aplicação parou de responder em $SAUDE."
 [ "$NO_AR" = "$VERSAO" ] || falha "No ar está a versão $NO_AR, e não a $VERSAO."
+if [ "$SO_APLICACAO" = 1 ]; then
+  # O instalar.sh faz essa limpeza no modo completo: mantém as últimas $MANTER_VERSOES versões em releases/.
+  rm -rf "$PREFIXO/releases/$VERSAO.anterior"
+  ls -1dt "$PREFIXO"/releases/*/ 2>/dev/null | tail -n +$((MANTER_VERSOES + 1)) | while read -r antiga; do
+    [ "$(readlink -f "$antiga")" = "$(readlink -f "$PREFIXO/releases/$VERSAO")" ] || rm -rf "$antiga"
+  done
+fi
 msg "Atualização concluída: versão $VERSAO no ar ($(ler_env PUBLIC_URL))."
 [ -n "$ATUAL" ] && [ "$(basename "$ATUAL")" != "$VERSAO" ] && echo "Para voltar: sudo metas-atualizar --voltar"
 exit 0

@@ -269,6 +269,14 @@ usuário (a SPA não recarrega só com mudança de hash).
   para a versão anterior. Também tem `--voltar [versão]`. Com MySQL, pede a confirmação do backup do DBA (ou
   `--backup-confirmado`). `npm run gitlab -- <url>` faz o `git push` ir também ao GitLab interno; o endereço fica
   só no `.git/config`.
+- Pipeline do GitLab (`.gitlab-ci.yml`, runner **Windows** com executor shell/PowerShell): testes em todo branch; na
+  `main`, pacote e deploy por `publicar.mjs --sem-pacote`. Sem terminal, o `publicar.mjs` exige
+  `DEPLOY_SSH_KNOWN_HOSTS`, usa `BatchMode` e `sudo -n`, e copia a `DEPLOY_SSH_CHAVE` com ACL só do usuário (o
+  OpenSSH do Windows recusa chave legível por outros). A pipeline usa `DEPLOY_MODO=aplicacao` →
+  `metas-atualizar --so-aplicacao`: troca só `releases/<versão>` e o `current` e reinicia o serviço, porque o
+  servidor de produção tem systemd/Apache ajustados à mão que o `instalar.sh` sobrescreveria. Caminhos e serviço
+  vêm de variáveis de CI/CD (`--prefixo`, `--servico`, `--env`, `--saude`); tudo que vai para a linha de comando
+  remota é validado por regex. O modo só aplicação foi validado só com `bash -n` e revisão (não rodou num Linux).
 - Apache: nome próprio na raiz (`ProxyPass / http://127.0.0.1:3000/`, `apache/distribuicao-metas.conf`) ou, desde a
   v1.6.1, subpasta de um nome compartilhado (`PUBLIC_URL=https://apps.../metas`; `apache/distribuicao-metas-subpasta.inc`,
   incluído no VirtualHost existente, com `ProxyPass /metas/ http://127.0.0.1:3000/metas/`, caminho inteiro).
@@ -291,8 +299,8 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ## Publicação e versões
 
-- Repositório **privado** (<https://github.com/piram-ar/distribuicao-metas>) desde 28/10/2026, a pedido do usuário
-  (foi público até a v1.6.1; já tinha ficado privado por algumas horas em 27/10/2026).
+- Repositório **público** (<https://github.com/piram-ar/distribuicao-metas>) desde 03/11/2026, a pedido do usuário
+  (foi público até a v1.6.1, privado de 28/10 a 03/11/2026; já tinha ficado privado por algumas horas em 27/10/2026).
 - Desde a v1.5.0 o repositório e as Releases incluem `public/marca/`: fontes licenciadas (Calibri, Monitor Con Pro)
   e ícones da Sicredi. A publicação foi decisão explícita do usuário, ciente do risco de licença e de uso da marca.
 - Commits com o e-mail noreply do GitHub; não coloque e-mails pessoais, caminhos locais, dados reais da

@@ -3,6 +3,31 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## Depois da v1.8.0 — sem release própria · Pipeline de deploy no GitLab
+
+Pedido: o projeto vai do GitHub para o GitLab interno, e um push na `main` deve gerar o pacote Linux (com os testes)
+e instalá-lo em produção. Runner em máquina Windows; caminhos e acessos em variáveis de CI/CD; o servidor já tem
+Apache, systemd e o resto ajustados à mão, e o deploy não deve mexer nisso.
+
+Entregue:
+- `.gitlab-ci.yml`: testes nos outros branches; na `main`, pacote (artefato de 30 dias) e deploy, um por vez.
+- `publicar.mjs` roda sem terminal: `--sem-pacote`, chave e known_hosts por arquivo (variáveis File),
+  `BatchMode`, `sudo -n` e as opções do servidor vindas de variáveis.
+- `metas-atualizar --so-aplicacao`, com `--prefixo`, `--servico`, `--env` e `--saude`: troca só a pasta da aplicação
+  e reinicia o serviço, com backup do SQLite, volta automática e reenvio da mesma versão.
+- Guia em docs/DEPLOY-LINUX.md, 8.4.
+
+Decisões:
+- Deploy por SSH a partir do runner (o mesmo caminho do `npm run deploy`), em vez de o servidor baixar o pacote: o
+  runner já alcança o servidor, e não é preciso registro de pacotes nem credencial no servidor.
+- Modo só aplicação como padrão da pipeline, para não sobrescrever o que foi ajustado no servidor; o modo completo
+  (instalar.sh) continua para instalação nova e para o `npm run deploy`.
+- Known_hosts obrigatório fora de terminal: sem ele, a primeira conexão aceitaria qualquer servidor.
+- MySQL: a confirmação do backup vira a variável `DEPLOY_BACKUP_CONFIRMADO`; sem ela, o deploy para antes de mudar
+  qualquer coisa.
+- Não testado num Linux real (o WSL desta máquina não sobe): `bash -n`, revisão e um ensaio do `publicar.mjs` com
+  `ssh`/`scp` simulados.
+
 ## v1.8.0 — 02/11/2026 · Repactuação no meio do ciclo e ciclo 2026 simulado
 
 **Pedido:** simular trocas de gerentes no meio do ano do ciclo e permitir incluir carteiras e grupos ao longo do
