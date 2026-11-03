@@ -6,7 +6,8 @@ está no [CLAUDE.md](../CLAUDE.md).
 ## Depois da v1.8.0 — sem release própria · Pipeline de deploy no GitLab
 
 Pedido: o projeto vai do GitHub para o GitLab interno, e um push na `main` deve gerar o pacote Linux (com os testes)
-e instalá-lo em produção. Runner em máquina Windows; caminhos e acessos em variáveis de CI/CD; o servidor já tem
+e instalá-lo em produção. Runner em Rocky Linux (executor shell, fora do servidor de produção; o primeiro plano era um runner Windows);
+caminhos e acessos em variáveis de CI/CD; o servidor já tem
 Apache, systemd e o resto ajustados à mão, e o deploy não deve mexer nisso.
 
 Entregue:

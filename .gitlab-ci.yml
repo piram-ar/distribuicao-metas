@@ -1,9 +1,9 @@
 # Pipeline do GitLab interno: testes em todo branch; na main, pacote Linux (com os testes) e deploy em produção.
-# Runner Windows (executor shell, PowerShell) com Node.js 22.13+, Git e o cliente OpenSSH do Windows.
+# Runner Rocky Linux (executor shell, bash), fora do servidor de produção, com Node.js 22.13+, Git e openssh-clients.
 # Variáveis de CI/CD (Settings → CI/CD → Variables) e passo a passo: docs/DEPLOY-LINUX.md, seção 8.4.
 
 variables:
-  METAS_RUNNER_TAG: windows   # tag do runner; a variável de CI/CD de mesmo nome tem precedência
+  METAS_RUNNER_TAG: linux     # tag do runner; a variável de CI/CD de mesmo nome tem precedência
   DEPLOY_MODO: aplicacao      # só troca a aplicação e reinicia o serviço (systemd, Apache e metas.env intocados)
   GIT_DEPTH: "20"
 
@@ -26,8 +26,8 @@ testes:
     - if: $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
   script:
     - node --version
-    - npm.cmd ci --no-audit --no-fund
-    - npm.cmd test
+    - npm ci --no-audit --no-fund
+    - npm test
 
 # Na main os testes rodam aqui: o empacotar-linux.mjs só gera o pacote se todos passarem.
 pacote:
@@ -36,7 +36,7 @@ pacote:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   script:
     - node --version
-    - npm.cmd ci --no-audit --no-fund
+    - npm ci --no-audit --no-fund
     - node deploy/empacotar-linux.mjs
   artifacts:
     name: distribuicao-metas-$CI_COMMIT_SHORT_SHA

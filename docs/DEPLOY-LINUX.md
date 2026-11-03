@@ -350,7 +350,7 @@ feitas depois do backup são perdidas.
 
 ### 8.4 Pela pipeline do GitLab (deploy a cada push na main)
 
-O `.gitlab-ci.yml` da raiz faz, num runner **Windows** (executor shell, PowerShell):
+O `.gitlab-ci.yml` da raiz faz, num runner **Rocky Linux** com executor **shell** (bash), numa máquina separada da produção:
 - em todo branch que não é a `main`: `npm ci` e os testes;
 - na `main`: `npm ci` e o pacote Linux (`deploy/empacotar-linux.mjs`, que só gera o pacote se os testes passarem).
   O pacote fica 30 dias como artefato do job;
@@ -365,9 +365,33 @@ confere a saúde e a versão, voltando para a anterior se a nova não subir. **N
 fica como está. Reenviar a mesma versão (push na `main` sem mudar o `version` do `package.json`) substitui a pasta
 dela, guardando a anterior até a nova responder. `DEPLOY_MODO=completo` roda o `instalar.sh`, como o 8.1.
 
-**Runner (máquina Windows):** Node.js 22.13+ no PATH da conta do serviço do runner, Git, o cliente OpenSSH do Windows
-(`ssh` e `scp`, que vêm no Windows 10+) e acesso ao registro do npm (para o `npm ci` baixar o `mysql2`). Registre o
-runner com uma tag (padrão `windows`; outra tag: variável `METAS_RUNNER_TAG`).
+**Runner (Rocky Linux, fora do servidor de produção).** Não rode o runner na própria produção: qualquer código que
+chegasse à `main` executaria lá. Na máquina do runner, como root:
+
+```bash
+dnf install -y git openssh-clients tar xz
+# Node.js 22.13+ (o AppStream do Rocky 9.4 só tem 18/20): o oficial em /opt, como na seção 2, opção B
+curl -fsSLO https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-x64.tar.xz
+tar -xJf node-v24.11.1-linux-x64.tar.xz -C /opt
+ln -sfn /opt/node-v24.11.1-linux-x64 /opt/nodejs
+ln -sfn /opt/nodejs/bin/node /usr/local/bin/node
+ln -sfn /opt/nodejs/bin/npm /usr/local/bin/npm
+# GitLab Runner (repositório oficial) e registro com o token de Settings → CI/CD → Runners → New project runner
+curl -fsSL https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.rpm.sh | bash
+dnf install -y gitlab-runner
+gitlab-runner register --url https://gitlab.interno --token <token> --executor shell
+sudo -u gitlab-runner node --version     # o Node precisa estar no PATH do usuário gitlab-runner
+```
+
+Ao criar o runner no GitLab, use a tag `linux` (outra tag: variável `METAS_RUNNER_TAG`) e desmarque "Run untagged
+jobs". O `npm ci` baixa o `mysql2` do registro do npm: com proxy, ponha em `/etc/gitlab-runner/config.toml`, dentro
+de `[[runners]]`, `environment = ["HTTPS_PROXY=http://proxy:porta", "HTTP_PROXY=http://proxy:porta"]`; com espelho
+interno, crie a variável de CI/CD `NPM_CONFIG_REGISTRY`. O runner precisa alcançar a porta SSH da produção; teste
+como o usuário do runner, com a chave e o known_hosts das variáveis abaixo:
+
+```bash
+sudo -u gitlab-runner ssh -i metas-deploy -o UserKnownHostsFile=known_hosts_prod -o StrictHostKeyChecking=yes   deploy@servidor-prod "sudo -n -l"     # deve listar /usr/bin/bash /var/tmp/metas-atualizar-*
+```
 
 **Servidor:** o usuário do SSH deve ser root ou ter `sudo` **sem senha** (a pipeline não tem terminal para digitá-la).
 Exemplo restrito ao necessário, em `/etc/sudoers.d/metas-deploy` (`visudo -f`):
@@ -394,7 +418,7 @@ de CI/CD e use um usuário exclusivo para o deploy.
 | `DEPLOY_URL_SAUDE` | Variable | | `http://127.0.0.1:<porta>/<subpasta>/api/saude` (padrão: montado com `PORT` e `PUBLIC_URL` do arquivo acima; obrigatória se ele não existir) |
 | `DEPLOY_BACKUP_CONFIRMADO` | Variable | MySQL | `sim` = o backup do MySQL é rotina do DBA e não precisa de confirmação a cada deploy |
 | `DEPLOY_MODO` | Variable | | `aplicacao` (padrão na pipeline) ou `completo` |
-| `METAS_RUNNER_TAG` | Variable | | tag do runner (padrão `windows`) |
+| `METAS_RUNNER_TAG` | Variable | | tag do runner (padrão `linux`) |
 
 Com MySQL e sem `DEPLOY_BACKUP_CONFIRMADO=sim`, o deploy para antes de mexer em qualquer coisa ("confirme o backup
 com o DBA"). Nesse caso, depois da confirmação, defina a variável e rode o job de novo (Retry). Versões que

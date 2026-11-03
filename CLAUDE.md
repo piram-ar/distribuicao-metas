@@ -269,10 +269,11 @@ usuário (a SPA não recarrega só com mudança de hash).
   para a versão anterior. Também tem `--voltar [versão]`. Com MySQL, pede a confirmação do backup do DBA (ou
   `--backup-confirmado`). `npm run gitlab -- <url>` faz o `git push` ir também ao GitLab interno; o endereço fica
   só no `.git/config`.
-- Pipeline do GitLab (`.gitlab-ci.yml`, runner **Windows** com executor shell/PowerShell): testes em todo branch; na
+- Pipeline do GitLab (`.gitlab-ci.yml`, runner **Rocky Linux** com executor shell, tag `linux`, numa máquina separada
+  da produção; até 03/11/2026 o plano era um runner Windows): testes em todo branch; na
   `main`, pacote e deploy por `publicar.mjs --sem-pacote`. Sem terminal, o `publicar.mjs` exige
-  `DEPLOY_SSH_KNOWN_HOSTS`, usa `BatchMode` e `sudo -n`, e copia a `DEPLOY_SSH_CHAVE` com ACL só do usuário (o
-  OpenSSH do Windows recusa chave legível por outros). A pipeline usa `DEPLOY_MODO=aplicacao` →
+  `DEPLOY_SSH_KNOWN_HOSTS`, usa `BatchMode` e `sudo -n`, e copia a `DEPLOY_SSH_CHAVE` com permissão só do usuário (o
+  OpenSSH recusa chave legível por outros; no Windows, por ACL com `icacls`, para o `npm run deploy` local). A pipeline usa `DEPLOY_MODO=aplicacao` →
   `metas-atualizar --so-aplicacao`: troca só `releases/<versão>` e o `current` e reinicia o serviço, porque o
   servidor de produção tem systemd/Apache ajustados à mão que o `instalar.sh` sobrescreveria. Caminhos e serviço
   vêm de variáveis de CI/CD (`--prefixo`, `--servico`, `--env`, `--saude`); tudo que vai para a linha de comando
