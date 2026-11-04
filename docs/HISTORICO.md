@@ -3,7 +3,32 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
-## Depois da v1.8.0 — sem release própria · Pipeline de deploy no GitLab
+## v1.9.0 — 04/11/2026 · Segmento como qualificador e agência segmentada
+
+Pedido: carteira e grupo, e grupo e gerente, não precisam ser do mesmo segmento, porque há desvios conforme o tipo de
+relacionamento com os associados. O segmento é só uma qualificadora e não restringe cadastros nem vínculos. Pedido
+seguinte: toda agência precisa de ao menos um grupo de cada segmento, exceto a agência segmentada, marcada numa caixa
+no cadastro da agência, que atende parte dos segmentos sem vinculação obrigatória.
+
+Entregue:
+- Saíram as regras "carteira e grupo no mesmo segmento" do cadastro da carteira, da seleção no grupo e da mudança de
+  segmento do grupo. Grupo × responsável já não tinha regra de segmento.
+- O formulário do grupo lista as carteiras ativas da agência, de todos os segmentos, com o segmento de cada uma; o
+  campo de grupo no cadastro da carteira lista todos os grupos da agência.
+- Caixa **Agência segmentada** (`filiais.segmentada`; esquema SQLite 6 e MySQL 5). Sem ela, faltar grupo ativo com
+  carteira ativa num segmento ativo é pendência que impede enviar e validar, com indicador novo no Painel.
+
+Decisões:
+- A distribuição não mudou: a meta de um segmento vai para os grupos **daquele segmento**, com todas as carteiras
+  deles, de qualquer segmento. Assim, o histórico de uma carteira PJ num grupo PF pesa na meta PF do grupo.
+- A obrigatoriedade é pendência, não bloqueio de cadastro: a agência é cadastrada antes dos grupos. Fica no envio e
+  na validação, onde já se cobra o restante da distribuição.
+- Só conta grupo ativo com carteira ativa (confirmado pelo usuário): é a mesma condição para receber meta.
+- A agência segmentada não declara quais segmentos atende. Agências existentes entram como não segmentadas.
+- A importação de posição continua conferindo se o `codigo_segmento` do arquivo é o da carteira no cadastro: é
+  validação do arquivo, não vínculo entre cadastros.
+
+## Depois da v1.8.0 — sem release própria (incluída na v1.9.0) · Pipeline de deploy no GitLab
 
 Pedido: o projeto vai do GitHub para o GitLab interno, e um push na `main` deve gerar o pacote Linux (com os testes)
 e instalá-lo em produção. Runner em Rocky Linux (executor shell, fora do servidor de produção; o primeiro plano era um runner Windows);

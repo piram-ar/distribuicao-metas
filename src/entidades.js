@@ -79,6 +79,10 @@ export const ENTIDADES = {
       { nome: 'cidade_uf', rotulo: 'Cidade/UF', tipo: 'texto', exemplo: 'Marechal Cândido Rondon/PR' },
       { nome: 'porte', rotulo: 'Porte', tipo: 'enum', exemplo: 'Porte III', opcoes: PORTES },
       { nome: 'grd_id', rotulo: 'GRD', tipo: 'ref', ref: 'grds', coluna: 'matricula_grd', exemplo: '30101', vinculo: 'filial_grd' },
+      {
+        nome: 'segmentada', rotulo: 'Agência segmentada', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
+        ajuda: 'Atende só parte dos segmentos. Sem esta marcação, a agência precisa, em cada segmento ativo, de ao menos um grupo ativo com carteira ativa.',
+      },
       STATUS,
       VIGENCIA,
     ],

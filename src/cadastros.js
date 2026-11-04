@@ -1,7 +1,7 @@
 import { ENTIDADES, PAPEIS, layoutCadastro } from './entidades.js';
 import { ErroNegocio } from './erros.js';
 import { transacao, classificarErroSql } from './db.js';
-import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo, TIPOS_VINCULO } from './vinculos.js';
+import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo, segmentosSemGrupo, TIPOS_VINCULO } from './vinculos.js';
 import { parseCentavos } from '../shared/numeros.js';
 import { aceitaNegativo } from '../shared/engine.js';
 
@@ -78,14 +78,13 @@ async function normalizarRegistro(db, def, entrada) {
 const ativo = async (db, tabela, id) => (await db.get(`SELECT status FROM ${tabela} WHERE id = ?`, id))?.status === 'ATIVO';
 
 // Regras de consistência entre cadastros, além das chaves estrangeiras. `atual` = registro antes da alteração.
-// A hierarquia é agência → segmento → grupo de carteira → carteira; os responsáveis (gerente, assistente e promotor
-// de negócios) atuam no grupo.
+// A hierarquia é agência → grupo de carteira → carteira; os responsáveis (gerente, assistente e promotor de negócios)
+// atuam no grupo. O segmento só qualifica os cadastros: não restringe nenhum vínculo entre eles.
 const REGRAS = {
   async carteiras(db, reg, atual) {
     if (!reg.grupo_carteira_id) return;
     const grupo = await db.get('SELECT * FROM grupos_carteira WHERE id = ?', reg.grupo_carteira_id);
     if (grupo.filial_id !== reg.filial_id) throw new ErroNegocio(422, 'O grupo de carteira pertence a outra agência.');
-    if (grupo.segmento_id && grupo.segmento_id !== reg.segmento_id) throw new ErroNegocio(422, 'O segmento da carteira difere do segmento do grupo de carteira.');
     if (grupo.status !== 'ATIVO' && atual?.grupo_carteira_id !== grupo.id) throw new ErroNegocio(422, 'O grupo de carteira está inativo.');
   },
   async grupos_carteira(db, reg, atual) {
@@ -96,8 +95,8 @@ const REGRAS = {
       if (pessoa.status !== 'ATIVO' && atual?.[p.coluna] !== pessoa.id) throw new ErroNegocio(422, `O ${p.rotulo.toLowerCase()} está desligado.`);
     }
     if (!atual) return;
-    const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ? AND (filial_id <> ? OR segmento_id <> ?)', atual.id, reg.filial_id, reg.segmento_id);
-    if (n) throw new ErroNegocio(422, `O grupo possui ${n} carteira(s) de outra agência ou segmento. Retire-as antes de mudar a agência ou o segmento.`);
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ? AND filial_id <> ?', atual.id, reg.filial_id);
+    if (n) throw new ErroNegocio(422, `O grupo possui ${n} carteira(s) de outra agência. Retire-as antes de mudar a agência.`);
   },
   ...Object.fromEntries(PAPEIS.map((p) => [p.tabela, async (db, reg, atual) => {
     if (!atual) return;
@@ -258,10 +257,10 @@ export async function alterarStatus(db, nome, id, status, { vigencia = null, usu
 }
 
 // Pendências de estrutura para o Painel, nas agências do escopo (null = todas): carteiras ativas sem grupo,
-// grupos ativos sem gerente e grupos com carteiras sem a carteira principal.
+// grupos ativos sem gerente, grupos com carteiras sem a carteira principal e segmentos sem grupo na agência.
 export async function pendenciasEstrutura(db, permitidas = null) {
   const doEscopo = (linhas) => linhas.filter((l) => !permitidas || permitidas.has(l.filial_id));
-  const [carteiras, semGerente, semPrincipal] = await Promise.all([
+  const [carteiras, semGerente, semPrincipal, semGrupo] = await Promise.all([
     db.all(`SELECT c.id, c.codigo_carteira, c.nome, c.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
       FROM carteiras c JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id
       WHERE c.status = 'ATIVO' AND c.grupo_carteira_id IS NULL ORDER BY f.codigo_filial, c.codigo_carteira`),
@@ -272,8 +271,12 @@ export async function pendenciasEstrutura(db, permitidas = null) {
       FROM grupos_carteira g JOIN filiais f ON f.id = g.filial_id LEFT JOIN segmentos s ON s.id = g.segmento_id
       WHERE g.carteira_principal_id IS NULL AND EXISTS (SELECT 1 FROM carteiras c WHERE c.grupo_carteira_id = g.id)
       ORDER BY f.codigo_filial, g.nome`),
+    segmentosSemGrupo(db),
   ]);
-  return { carteiras_sem_grupo: doEscopo(carteiras), grupos_sem_gerente: doEscopo(semGerente), grupos_sem_principal: doEscopo(semPrincipal) };
+  return {
+    carteiras_sem_grupo: doEscopo(carteiras), grupos_sem_gerente: doEscopo(semGerente), grupos_sem_principal: doEscopo(semPrincipal),
+    segmentos_sem_grupo: doEscopo(semGrupo),
+  };
 }
 
 // ---------------- Importação de cadastros (CSV/XLSX) ----------------

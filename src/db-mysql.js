@@ -9,8 +9,8 @@ import { PAPEIS } from './entidades.js';
 // Versão do esquema MySQL (independente do user_version do SQLite). 1 = esquema da v1.4.0;
 // 2 = v1.6.0 (carteira principal do grupo; histórico de agência, segmento e situação do gerente e situação do GRD);
 // 3 = v1.7.0 (assistentes e promotores de negócios como responsáveis do grupo; produto que aceita negativos);
-// 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões).
-export const VERSAO_ESQUEMA_MYSQL = 4;
+// 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada).
+export const VERSAO_ESQUEMA_MYSQL = 5;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -22,6 +22,7 @@ const SQL_MODE = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIV
 const TABELA = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci';
 const STATUS = "status VARCHAR(10) NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))";
 const ACEITA_NEGATIVO = 'aceita_negativo TINYINT NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))';
+const SEGMENTADA = 'segmentada TINYINT NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))';
 // Colunas da repactuação (v1.8) em distribuicoes: no CREATE e no passo 4 de prepararEsquema.
 const REPACTUACAO_V18 = ['mes_inicio INT NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)', 'versao INT NOT NULL DEFAULT 1'];
 
@@ -102,6 +103,7 @@ export const ESQUEMA_MYSQL = [
   cidade_uf VARCHAR(200),
   porte VARCHAR(10) CHECK (porte IN ('PORTE_I', 'PORTE_II', 'PORTE_III', 'PORTE_IV', 'PORTE_V', 'PORTE_VI')),
   grd_id INT,
+  ${SEGMENTADA},
   ${STATUS},
   UNIQUE KEY codigo_filial (codigo_filial),
   KEY ix_filiais_grd (grd_id),
@@ -541,6 +543,10 @@ async function prepararEsquema(pool, log) {
           if (!(await existe(con, 'columns', `table_name = 'distribuicoes' AND column_name = '${nome}'`))) {
             await con.query(`ALTER TABLE distribuicoes ADD COLUMN ${coluna}`);
           }
+        }
+        // Versão 5 (v1.9): agência segmentada.
+        if (!(await existe(con, 'columns', "table_name = 'filiais' AND column_name = 'segmentada'"))) {
+          await con.query(`ALTER TABLE filiais ADD COLUMN ${SEGMENTADA}`);
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,

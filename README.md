@@ -4,7 +4,10 @@ Aplicação web para a Matriz definir metas anuais por Agência × Segmento × P
 agência distribuí-las mês a mês entre os **grupos de carteira** (Bottom-Up), com validação do Gerente Regional
 de Desenvolvimento (GRD), apoiada por um motor de sugestão baseado em histórico e tamanho.
 
-Hierarquia: **cooperativa → agências → segmentos → grupos de carteira → carteiras → associados → produtos**.
+Hierarquia: **cooperativa → agências → grupos de carteira → carteiras → associados → produtos**. O **segmento** só
+qualifica carteiras, grupos e responsáveis, sem restringir os vínculos entre eles. Ele define apenas qual meta o grupo
+recebe (a do segmento do grupo) e quais grupos a agência precisa ter: ao menos um ativo, com carteira ativa, em cada
+segmento, exceto a **agência segmentada** (caixa no cadastro da agência), que atende só parte dos segmentos.
 Os responsáveis (gerente, assistente e promotor de negócios) atuam sobre grupos de carteira; a meta é distribuída e
 acompanhada sempre no nível do grupo.
 
@@ -151,8 +154,9 @@ As trocas **carteira → grupo**, **grupo → responsáveis** e **agência → G
 tem até três responsáveis ao mesmo tempo, um de cada papel: **gerente**, **assistente** e **promotor de negócios**,
 cada papel com cadastro próprio (aba em Cadastros). Uma pessoa pode responder por vários grupos. Os movimentos das
 pessoas (agência, segmento, admissão e desligamento) também têm histórico.
-O grupo de carteira tem, no formulário, a seleção das carteiras ativas da agência e do segmento: marcar uma
-carteira de outro grupo a transfere; desmarcar retira do grupo. O GRD tem o botão **Agências**, usado na
+O grupo de carteira tem, no formulário, a seleção das carteiras ativas da agência, de qualquer segmento: marcar uma
+carteira de outro grupo a transfere; desmarcar retira do grupo. Agência não segmentada sem grupo ativo com carteira ativa em
+algum segmento aparece no Painel e não pode ser enviada nem validada. O GRD tem o botão **Agências**, usado na
 promoção ou no desligamento. Cada cadastro mostra o seu **Histórico** de vínculos.
 
 **Exportar para Power BI** gera (XLSX ou CSV) as bases de vínculos com vigência, o realizado mensal por grupo

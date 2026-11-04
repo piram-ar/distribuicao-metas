@@ -15,6 +15,11 @@ const INDICADORES = {
     titulo: 'Grupos sem carteira principal', icone: 'i-alerta', coluna: 'Grupo de carteira', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
     ajuda: 'Grupos com carteiras e sem a carteira principal (obrigatória). Indique a principal no formulário do grupo.',
   },
+  segmentos_sem_grupo: {
+    titulo: 'Segmentos sem grupo na agência', icone: 'i-alerta', coluna: 'Agência segmentada', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
+    ajuda: 'Toda agência precisa, em cada segmento, de ao menos um grupo ativo com carteira ativa, e a falta dele impede enviar e validar. Ajuste os grupos ou marque a agência como segmentada no cadastro dela.',
+    valor: () => 'Não',
+  },
 };
 
 // Selo da etapa do fluxo de cada agência no ciclo.
@@ -100,7 +105,7 @@ export async function telaPainel(raiz, ctx) {
           <div class="tabela-wrap"><table class="tabela compacta">
             <thead><tr><th>Agência</th><th>Segmento</th><th>${ind.coluna}</th></tr></thead>
             <tbody>${linhas.map((l) => `<tr><td>${esc(l.codigo_filial)} · ${esc(l.filial_nome)}</td><td>${esc(l.segmento_nome ?? '—')}</td>
-              <td>${l.codigo_carteira ? `<code>${esc(l.codigo_carteira)}</code> ` : ''}${esc(l.nome)}</td></tr>`).join('')}</tbody>
+              <td>${ind.valor ? esc(ind.valor(l)) : `${l.codigo_carteira ? `<code>${esc(l.codigo_carteira)}</code> ` : ''}${esc(l.nome)}`}</td></tr>`).join('')}</tbody>
           </table></div>
           ${podeCorrigir ? `<div class="modal-acoes"><a class="btn btn-primario" href="#/cadastros?e=${ind.cadastro}">Abrir ${esc(ind.destino)}</a></div>` : ''}`;
         corpo.querySelector('a')?.addEventListener('click', fechar);

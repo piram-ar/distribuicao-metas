@@ -6,6 +6,7 @@ import {
 } from '../shared/engine.js';
 import { formatarComUnidade } from '../shared/numeros.js';
 import { PAPEIS } from './entidades.js';
+import { segmentosSemGrupo } from './vinculos.js';
 
 const agora = () => new Date().toISOString();
 // A meta pertence ao grupo: trocar gerente, assistente ou promotor não desatualiza a sugestão. A Mesa mostra os
@@ -509,6 +510,9 @@ export async function resumoFilial(db, ano, filialId) {
 
   const pendencias = [];
   if (!pares.length) pendencias.push('Não há metas da Matriz para esta agência no ciclo.');
+  for (const s of await segmentosSemGrupo(db, filialId)) {
+    pendencias.push(`${s.segmento_nome}: a agência não tem grupo ativo com carteira ativa neste segmento. Ajuste o grupo ou marque a agência como segmentada.`);
+  }
   for (const p of pares) {
     const nome = `${p.segmento_nome} · ${p.produto_nome}`;
     if (p.erro) pendencias.push(`${nome}: ${p.erro}`);

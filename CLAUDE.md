@@ -11,8 +11,11 @@ Aplicação web para cooperativas de crédito. A Matriz define metas anuais por 
 (Top-Down); o planejador de cada agência as distribui mês a mês entre os **grupos de carteira** (Bottom-Up) e o
 GRD (Gerente Regional de Desenvolvimento) valida. Motor de sugestão baseado em histórico e tamanho, com alçada.
 
-Hierarquia que deve ser sempre respeitada: **cooperativa → agências → segmentos → grupos de carteira →
-carteiras → associados → produtos**. Os responsáveis (gerente, assistente e promotor de negócios; desde a v1.7)
+Hierarquia que deve ser sempre respeitada: **cooperativa → agências → grupos de carteira → carteiras → associados →
+produtos**. O **segmento só qualifica** carteiras, grupos e responsáveis: não restringe nenhum cadastro nem vínculo
+entre eles (desde 04/11/2026), porque há desvios conforme o relacionamento com os associados. Ele decide só duas
+coisas: qual meta o grupo recebe (a do segmento **do grupo**, `gruposDoPar` em `src/mesa.js`) e quais grupos a agência
+precisa ter (um ativo com carteira ativa em cada segmento ativo, exceto a agência segmentada). Os responsáveis (gerente, assistente e promotor de negócios; desde a v1.7)
 atuam sobre grupos de carteira; a distribuição da meta e o acompanhamento dos resultados são sempre no nível do
 grupo. No código e no banco a agência ainda se chama
 `filial` (`filiais`, `filial_id`, `codigo_filial`); na interface o termo é **agência**.
@@ -125,9 +128,9 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 5); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
+  (`VERSAO_ESQUEMA`, hoje 6); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
   reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 4); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 5); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -154,9 +157,16 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 ### Distribuição por grupo (v1.2)
 
-- Recebem meta os grupos **ativos** do par agência + segmento com ao menos uma carteira ativa. Histórico e
-  tamanho do grupo = soma das carteiras que o compõem **hoje** (a composição vigente é a melhor previsão).
-  Carteiras sem grupo não recebem meta e aparecem como observação.
+- Recebem meta os grupos **ativos** da agência cujo segmento é o da meta, com ao menos uma carteira ativa. Histórico e
+  tamanho do grupo = soma das carteiras que o compõem **hoje**, de qualquer segmento (a composição vigente é a melhor
+  previsão). Carteiras sem grupo não recebem meta e aparecem como observação, no segmento da própria carteira. Agência
+  e status continuam restringindo os vínculos; o segmento, não. Um segmento com meta e sem grupo daquele segmento gera
+  pendência, mesmo que haja carteiras dele em grupos de outro segmento (inclusive na agência segmentada: meta da Matriz
+  num segmento que ela não atende precisa sair da Matriz).
+- Agência segmentada (`filiais.segmentada`, caixa no cadastro; na importação, SIM/NAO): sem a marcação, a agência ativa
+  precisa, em cada segmento ativo, de ao menos um grupo que possa receber meta, isto é, ativo e com carteira ativa
+  (`segmentosSemGrupo`, `src/vinculos.js`). Como a agência nasce antes dos grupos, o cadastro não bloqueia: vira pendência que impede enviar e validar
+  (`resumoFilial`) e indicador no Painel. Com a marcação, nenhum segmento é obrigatório, e ela não declara quais atende.
 - Carteira principal (v1.6): **obrigatória** em grupo com carteiras, uma só e sempre do grupo (conferido em
   `aposGravar`, `src/cadastros.js`). Regras em `ajustarPrincipal` (`src/vinculos.js`): a principal só sai do grupo
   se ele ficar vazio (senão, indicar outra antes); a primeira carteira de um grupo vazio vira a principal. Grupos
@@ -190,7 +200,7 @@ usuário (a SPA não recarrega só com mudança de hash).
   importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
   distribuição negativa gravada. O motor reparte total negativo (`largestRemainder` com sinal, sem `-0`).
 - Painel: `GET /api/painel/estrutura` (`pendenciasEstrutura`) devolve carteiras ativas sem grupo, grupos ativos
-  sem gerente e grupos sem principal, no escopo de agências do usuário.
+  sem gerente, grupos sem principal e segmentos sem grupo na agência, no escopo de agências do usuário.
 - `distribuicao_itens` guarda os responsáveis e a composição (`carteiras_json`) da geração; mudanças de grupo,
   composição ou meta marcam a sugestão como desatualizada (pendência que impede enviar/validar), resolvida
   regerando ou repactuando.
@@ -322,7 +332,7 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3) e a v1.8.0 (esquema 4) não rodaram num MySQL**: o MySQL portátil não estava
+  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4) e a v1.9.0 (esquema 5) não rodaram num MySQL**: o MySQL portátil não estava
   mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; com muitas agências e latência alta até o MySQL, pode ficar lento.

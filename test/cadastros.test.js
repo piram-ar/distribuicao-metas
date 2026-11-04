@@ -40,7 +40,7 @@ test('simulação não grava e a importação inclui e atualiza pela chave (port
   assert.equal(await contar(db, 'import_logs'), 1);
 });
 
-test('carteiras são cadastradas na agência e o grupo é validado pela agência e pelo segmento', async () => {
+test('carteiras são cadastradas na agência e o grupo pode ser de outro segmento', async () => {
   const db = await novoBanco();
   const r = await importarCadastro(db, 'carteiras', [
     {
@@ -49,19 +49,20 @@ test('carteiras são cadastradas na agência e o grupo é validado pela agência
     },
     // Sem grupo: fica disponível para ser incluída depois no cadastro do grupo.
     { _linha: 3, codigo_carteira: 'C0101-11', nome: 'Avulsa', codigo_filial: '0101', codigo_segmento: 'PF-VAR' },
-    // Grupo de outro segmento.
-    { _linha: 4, codigo_carteira: 'C0101-12', nome: 'Inválida', codigo_filial: '0101', codigo_segmento: 'PF-VAR', grupo_carteira: 'Empresas Centro' },
+    // Grupo de outro segmento: o segmento só qualifica.
+    { _linha: 4, codigo_carteira: 'C0101-12', nome: 'Desvio', codigo_filial: '0101', codigo_segmento: 'PF-VAR', grupo_carteira: 'Empresas Centro' },
     { _linha: 5, codigo_carteira: 'C0101-13', nome: 'Sem agência', codigo_filial: '9999', codigo_segmento: 'PF-VAR' },
     { _linha: 6, codigo_carteira: 'C0101-14', nome: 'Data futura', codigo_filial: '0101', codigo_segmento: 'PF-VAR', data_vigencia: '01/01/2999' },
   ], { simular: false });
-  assert.equal(r.incluidas, 2);
-  assert.equal(r.linhas_com_erro, 3);
+  assert.equal(r.incluidas, 3);
+  assert.equal(r.linhas_com_erro, 2);
   const nova = await db.get("SELECT * FROM carteiras WHERE codigo_carteira = 'C0101-10'");
   assert.equal(nova.qtd_associados_ativos, 1200);
   assert.equal(nova.potencial_financeiro_estimado, 1_850_000_000);
   assert.equal((await db.get('SELECT inicio FROM vinculos_carteira_grupo WHERE carteira_id = ?', nova.id)).inicio, '2026-10-01');
   assert.equal((await db.get("SELECT grupo_carteira_id FROM carteiras WHERE codigo_carteira = 'C0101-11'")).grupo_carteira_id, null);
-  assert.match(r.erros.find((e) => e.linha === 4).mensagem, /segmento/);
+  const empresas = await db.get("SELECT id FROM grupos_carteira WHERE nome = 'Empresas Centro'");
+  assert.equal((await db.get("SELECT grupo_carteira_id FROM carteiras WHERE codigo_carteira = 'C0101-12'")).grupo_carteira_id, empresas.id);
   assert.match(r.erros.find((e) => e.linha === 5).mensagem, /não cadastrada/);
   assert.match(r.erros.find((e) => e.linha === 6).mensagem, /futura/);
 });

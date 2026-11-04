@@ -10,8 +10,8 @@ import { PAPEIS } from './entidades.js';
 // GRD, histórico de vínculos e fluxo de validação); 3 = v1.6.0 (carteira principal do grupo e histórico de
 // agência, segmento e situação do gerente e da situação do GRD); 4 = v1.7.0 (assistentes e promotores de
 // negócios como responsáveis do grupo, e produto que aceita números negativos); 5 = v1.8.0 (repactuação da
-// distribuição a partir de um mês, com versões).
-export const VERSAO_ESQUEMA = 5;
+// distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada).
+export const VERSAO_ESQUEMA = 6;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS filiais (
   cidade_uf     TEXT,
   porte         TEXT CHECK (porte IN ('PORTE_I', 'PORTE_II', 'PORTE_III', 'PORTE_IV', 'PORTE_V', 'PORTE_VI')),
   grd_id        INTEGER REFERENCES grds(id) ON DELETE RESTRICT,
+  segmentada    INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1)),
   status        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
 CREATE INDEX IF NOT EXISTS ix_filiais_grd ON filiais(grd_id);
@@ -434,6 +435,7 @@ const COLUNAS_NOVAS = [
   ['produtos', 'aceita_negativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))'],
   ['distribuicoes', 'mes_inicio', 'INTEGER NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)'],
   ['distribuicoes', 'versao', 'INTEGER NOT NULL DEFAULT 1'],
+  ['filiais', 'segmentada', 'INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))'],
   ['import_logs', 'usuario', 'TEXT'],
   ['usuarios', 'senha_hash', 'TEXT'],
   ['usuarios', 'senha_temporaria', 'INTEGER NOT NULL DEFAULT 0'],

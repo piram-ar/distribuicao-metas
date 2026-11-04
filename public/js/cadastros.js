@@ -6,12 +6,12 @@ import { montarAssistente, baixarCsv, baixarXlsx } from './assistente-importacao
 // agência → GRD, movimentos de responsáveis e GRDs).
 const temHistorico = (def) => def.campos.some((c) => c.vinculo);
 
-// Opções de referência que dependem de outros campos do formulário (mesma agência/segmento). Os responsáveis do
-// grupo (gerente, assistente e promotor) precisam ser da agência do grupo.
+// Opções de referência que dependem de outros campos do formulário. Os responsáveis e as carteiras do grupo
+// precisam ser da agência do grupo; o segmento só qualifica os cadastros e não filtra nenhum vínculo.
 const mesmaAgencia = (o, f) => o.filial_id === f.filial_id;
 const FILTROS_REF = {
   grupos_carteira: { gerente_id: mesmaAgencia, assistente_id: mesmaAgencia, promotor_id: mesmaAgencia },
-  carteiras: { grupo_carteira_id: (o, f) => o.filial_id === f.filial_id && (!o.segmento_id || o.segmento_id === f.segmento_id) },
+  carteiras: { grupo_carteira_id: mesmaAgencia },
 };
 
 const hoje = () => {
@@ -259,23 +259,23 @@ export async function telaCadastros(raiz, ctx, params) {
     }));
   }
 
-  // Grupo de carteira: seleção das carteiras ativas da agência e do segmento do grupo. Uma das marcadas
+  // Grupo de carteira: seleção das carteiras ativas da agência, de qualquer segmento. Uma das marcadas
   // pode ser a principal (botão de opção: no máximo uma, e só entre as marcadas).
   function carteirasDoGrupoHtml(reg, form) {
     const f = lerFormulario(form);
-    if (!f.filial_id || !f.segmento_id) return '<span class="muted">Escolha a agência e o segmento para listar as carteiras.</span>';
+    if (!f.filial_id) return '<span class="muted">Escolha a agência para listar as carteiras.</span>';
     const marcadas = new Set([...form.querySelectorAll('input[name="carteira"]:checked')].map((c) => Number(c.value)));
     const principal = form.dataset.carteirasIniciadas
       ? Number(form.querySelector('input[name="principal"]:checked')?.value ?? 0) : reg?.carteira_principal_id;
     const doGrupo = (c) => reg && c.grupo_carteira_id === reg.id;
-    const candidatas = (s.refs.carteiras || []).filter((c) => c.filial_id === f.filial_id && c.segmento_id === f.segmento_id && (c.status === 'ATIVO' || doGrupo(c)));
-    if (!candidatas.length) return '<span class="muted">Nenhuma carteira ativa desta agência e segmento. Cadastre as carteiras antes de montar o grupo.</span>';
+    const candidatas = (s.refs.carteiras || []).filter((c) => c.filial_id === f.filial_id && (c.status === 'ATIVO' || doGrupo(c)));
+    if (!candidatas.length) return '<span class="muted">Nenhuma carteira ativa nesta agência. Cadastre as carteiras antes de montar o grupo.</span>';
     const grupoNome = (id) => s.linhas.find((g) => g.id === id)?.nome ?? `grupo ${id}`;
     return candidatas.sort((a, b) => a.codigo_carteira.localeCompare(b.codigo_carteira)).map((c) => {
       const marcada = form.dataset.carteirasIniciadas ? marcadas.has(c.id) : doGrupo(c);
       const situacao = doGrupo(c) ? '' : c.grupo_carteira_id ? `hoje em “${grupoNome(c.grupo_carteira_id)}” — será transferida` : 'sem grupo';
       return `<div class="carteira-opcao"><label><input type="checkbox" name="carteira" value="${c.id}"${marcada ? ' checked' : ''}>
-        <span><code>${esc(c.codigo_carteira)}</code> ${esc(c.nome)} ${situacao ? `<small>(${esc(situacao)})</small>` : ''}
+        <span><code>${esc(c.codigo_carteira)}</code> ${esc(c.nome)} <small>${esc(rotuloRef('segmentos', c.segmento_id))}</small> ${situacao ? `<small>(${esc(situacao)})</small>` : ''}
         ${c.status === 'INATIVO' ? '<small>(inativa)</small>' : ''}</span></label>
         <label class="carteira-principal"><input type="radio" name="principal" value="${c.id}"${marcada && c.id === principal ? ' checked' : ''}${marcada ? '' : ' disabled'}> Principal</label></div>`;
     }).join('');
@@ -317,7 +317,7 @@ export async function telaCadastros(raiz, ctx, params) {
           }
         };
         atualizarDependentes();
-        ['filial_id', 'segmento_id'].forEach((n) => form.elements[n]?.addEventListener('change', atualizarDependentes));
+        form.elements.filial_id?.addEventListener('change', atualizarDependentes);
         if (ehGrupo) {
           // A principal só pode ser uma carteira marcada: desmarcar a carteira também tira a marcação de principal;
           // a primeira carteira marcada sem principal escolhida vira a principal.

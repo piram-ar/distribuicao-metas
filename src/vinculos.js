@@ -181,7 +181,6 @@ export async function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio
       if (!c) throw new ErroNegocio(422, `Carteira ${id} não encontrada.`);
       if (c.grupo_carteira_id === grupoId) continue;
       if (c.filial_id !== grupo.filial_id) throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} é de outra agência.`);
-      if (grupo.segmento_id && c.segmento_id !== grupo.segmento_id) throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} é de outro segmento.`);
       if (c.status !== 'ATIVO') throw new ErroNegocio(422, `A carteira ${c.codigo_carteira} está inativa.`);
       await registrarVinculo(db, 'carteira_grupo', id, grupoId, { inicio, usuario });
       incluidas++;
@@ -193,6 +192,18 @@ export async function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio
     }
     return { incluidas, removidas };
   });
+}
+
+// Toda agência ativa precisa, em cada segmento ativo, de ao menos um grupo que possa receber meta (ativo e com carteira
+// ativa), exceto a agência segmentada, que atende só parte dos segmentos. Devolve as combinações que faltam (uma
+// agência, ou todas com `filialId` nulo).
+export function segmentosSemGrupo(db, filialId = null) {
+  return db.all(`SELECT f.id AS filial_id, f.codigo_filial, f.nome AS filial_nome, s.id AS segmento_id, s.nome AS segmento_nome
+    FROM filiais f, segmentos s
+    WHERE f.status = 'ATIVO' AND f.segmentada = 0 AND s.status = 'ATIVO' ${filialId === null ? '' : 'AND f.id = ?'}
+      AND NOT EXISTS (SELECT 1 FROM grupos_carteira g JOIN carteiras c ON c.grupo_carteira_id = g.id
+        WHERE g.filial_id = f.id AND g.segmento_id = s.id AND g.status = 'ATIVO' AND c.status = 'ATIVO')
+    ORDER BY f.codigo_filial, s.nome`, ...(filialId === null ? [] : [filialId]));
 }
 
 // Agências sob a gestão do GRD: a lista enviada passa a ser a carteira de agências dele.
