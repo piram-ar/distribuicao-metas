@@ -400,8 +400,10 @@ Remova também o registro do aplicativo no Entra ID, se ele não for mais usado.
 - Cookie de sessão `HttpOnly`, `SameSite=Lax` e `Secure` (com HTTPS), com token aleatório de 256 bits. O
   banco guarda só o hash do token.
 - Toda alteração exige um cabeçalho próprio da aplicação, o que protege contra CSRF.
-- Cabeçalhos `Content-Security-Policy`, `X-Frame-Options: DENY`, `Strict-Transport-Security` (com HTTPS) e
-  `nosniff`.
+- Cabeçalhos `Content-Security-Policy` (sem script nem estilo inline), `X-Frame-Options: DENY`,
+  `Strict-Transport-Security` (com HTTPS), `nosniff`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`
+  e `Permissions-Policy`.
+- Formulário de login vindo de outro site é recusado, e erros internos não são mostrados ao navegador (ficam no log).
 - Permissões verificadas no servidor em cada rota, com escopo por agência para o planejador agência e o GRD,
   e restrições por etapa do fluxo (enviada/validada).
 

@@ -1,3 +1,4 @@
+// Tela "Metas da Matriz": metas anuais por agência × segmento × produto do ciclo selecionado.
 import { get, del } from './api.js';
 import { esc, estadoVazio, opcoesHtml, formatarComUnidade, confirmar, toast, erroToast, lerPreferencia, gravarPreferencia } from './ui.js';
 

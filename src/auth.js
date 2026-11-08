@@ -37,11 +37,20 @@ function cookie(nome, valor, { seguro, caminho = '/', maxAge = null }) {
     ...(seguro ? ['Secure'] : []), ...(maxAge !== null ? [`Max-Age=${maxAge}`] : [])].join('; ');
 }
 
+// Formulário das páginas de login (application/x-www-form-urlencoded). Acima de 10 mil caracteres a conexão é
+// encerrada e a promessa rejeitada, para não acumular memória nem deixar a requisição pendurada.
+const LIMITE_FORMULARIO = 10000;
 function lerFormulario(req) {
   return new Promise((resolve, reject) => {
     let texto = '';
     req.setEncoding('utf8');
-    req.on('data', (p) => { texto += p; if (texto.length > 10000) req.destroy(); });
+    req.on('data', (p) => {
+      texto += p;
+      if (texto.length > LIMITE_FORMULARIO) {
+        req.destroy();
+        reject(new ErroNegocio(413, 'Formulário muito grande.'));
+      }
+    });
     req.on('end', () => resolve(Object.fromEntries(new URLSearchParams(texto))));
     req.on('error', reject);
   });
@@ -73,6 +82,16 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
   const pagina = (res, status, titulo, corpo) => paginaBase(res, status, titulo, corpo, base);
   const entra = modo === 'entra' ? (cliente ?? criarClienteEntra(opcoes)) : null;
   const tentativas = new Map(); // state → { tentativa, expira }
+
+  // Formulários de login vindos de outro site (login CSRF): o navegador informa a origem no cabeçalho Origin.
+  // Sem o cabeçalho (navegador antigo, ferramenta de linha de comando), vale o SameSite dos cookies. Vale a origem
+  // do PUBLIC_URL ou a do próprio Host da requisição (que o site de terceiros não controla no navegador da vítima).
+  const origemPublica = urlPublica ? new URL(urlPublica).origin : null;
+  const origemConfiavel = (req) => {
+    const origem = req.headers.origin;
+    if (!origem) return true;
+    return origem === origemPublica || [`http://${req.headers.host}`, `https://${req.headers.host}`].includes(origem);
+  };
 
   // Atrás do Apache, o IP do cliente é o último do X-Forwarded-For (o que o proxy acrescentou); os anteriores
   // vêm do próprio navegador e podem ser forjados.
@@ -322,6 +341,11 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     async tratar(req, res, url) {
       if (!url.pathname.startsWith('/auth/')) return false;
       try {
+        if (req.method === 'POST' && !origemConfiavel(req)) {
+          await auditar(db, { usuario: null, acao: 'ACESSO_NEGADO', detalhe: `POST ${url.pathname} de outra origem`, ip: ipDe(req) });
+          pagina(res, 403, 'Requisição recusada', '<h1>Requisição recusada</h1><p>O formulário não veio desta aplicação.</p>');
+          return true;
+        }
         if (req.method === 'GET' && url.pathname === '/auth/login') {
           if (modo === 'desativado' || await usuarioDaRequisicao(req)) redirecionar(res, em('/'));
           else if (modo === 'simulado') await telaSimulada(res);
@@ -347,7 +371,12 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
         }
       } catch (e) {
         log(`Erro na autenticação: ${e.message}`);
-        pagina(res, e instanceof ErroOidc ? 502 : 500, 'Erro no login', `<h1>Não foi possível entrar</h1><p>${esc(e.message)}</p>
+        if (res.destroyed) return true;
+        // Só as mensagens preparadas para o usuário aparecem na página; erro de banco ou de código fica no log.
+        const conhecido = e instanceof ErroOidc || e instanceof ErroNegocio;
+        const status = e instanceof ErroOidc ? 502 : e instanceof ErroNegocio ? e.status : 500;
+        pagina(res, status, 'Erro no login', `<h1>Não foi possível entrar</h1>
+          <p>${esc(conhecido ? e.message : 'Erro interno. O detalhe foi registrado no log do servidor.')}</p>
           <p><a class="btn" href="${base}/auth/login">Tentar novamente</a></p>`);
       }
       return true;

@@ -1,3 +1,5 @@
+// Importação de metas da Matriz, histórico realizado e posição das carteiras (layouts em LAYOUTS). Cada carga
+// valida todas as linhas antes de gravar e pode ser simulada (validação sem gravar). Registra um log por carga.
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 import { parseCentavos, parseDecimal } from '../shared/numeros.js';

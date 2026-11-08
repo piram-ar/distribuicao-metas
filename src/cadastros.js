@@ -1,3 +1,6 @@
+// Cadastros genéricos (agências, segmentos, produtos, carteiras, grupos, responsáveis, GRDs): listar, criar,
+// atualizar, inativar, excluir e importar, a partir dos metadados de src/entidades.js. Confere unicidade, tamanho
+// de texto e referências antes de gravar (os dois bancos recusam igual) e grava os vínculos por src/vinculos.js.
 import { ENTIDADES, PAPEIS, layoutCadastro } from './entidades.js';
 import { ErroNegocio } from './erros.js';
 import { transacao, classificarErroSql } from './db.js';

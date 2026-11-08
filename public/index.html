@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <aside class="lateral">
+  <aside class="lateral" id="lateral" aria-label="Menu principal">
     <div class="marca">
       <span class="marca-icone" aria-hidden="true"><span class="icone i-marca"></span></span>
       <div><strong>Metas</strong><small>Desdobramento e distribuição</small></div>
@@ -37,10 +37,17 @@
     </div>
     <div class="usuario-sessao" id="usuario"></div>
   </aside>
+  <div class="veu" id="veu" aria-hidden="true"></div>
   <div class="area">
+    <header class="barra-topo">
+      <button type="button" class="btn-menu" id="abrir-menu" aria-controls="lateral" aria-expanded="false">
+        <span class="btn-menu-linhas" aria-hidden="true"></span><span>Menu</span>
+      </button>
+      <span class="marca-topo"><span class="marca-icone" aria-hidden="true"><span class="icone i-marca"></span></span><strong>Metas</strong></span>
+    </header>
     <main id="conteudo" class="conteudo" tabindex="-1"></main>
     <footer class="rodape">
-      <span><span class="classificacao">Uso interno</span> · Informação restrita à cooperativa; não compartilhe fora dela.</span>
+      <span><span class="classificacao">Uso interno</span><span class="rodape-detalhe"> · Informação restrita à cooperativa; não compartilhe fora dela.</span></span>
       <span id="versao">Distribuição de Metas</span>
     </footer>
   </div>

@@ -9,6 +9,7 @@ import { criarAutenticacao } from './src/auth.js';
 import { garantirAdministradores } from './src/acesso.js';
 import { bancoVazio, popularSeed, garantirUsuariosExemplo } from './src/seed.js';
 import { carregarConfig, caminhoBase } from './src/config.js';
+import { criarEstatico } from './src/estatico.js';
 
 const raiz = path.dirname(fileURLToPath(import.meta.url));
 const config = carregarConfig(raiz);
@@ -53,49 +54,25 @@ const api = criarApi(db, {
   aposRecarregarExemplo: opcoesAuth.modo === 'simulado' ? () => garantirUsuariosExemplo(db) : null,
 });
 
-const TIPOS = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.txt': 'text/plain; charset=utf-8',
-  '.png': 'image/png',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.woff2': 'font/woff2',
-};
 // /shared é servido ao navegador para que a Mesa use o mesmo motor de cálculo do servidor.
-const PASTAS = [['/shared/', path.join(raiz, 'shared')], ['/', path.join(raiz, 'public')]];
+const servirEstatico = criarEstatico([['/shared/', path.join(raiz, 'shared')], ['/', path.join(raiz, 'public')]], {
+  // Fontes e ícones da marca quase nunca mudam: ficam uma semana em cache. O resto é revalidado sempre (ETag).
+  cacheLongo: (caminho) => caminho.startsWith('/marca/'),
+});
 
+// Cabeçalhos de segurança de todas as respostas. A CSP só aceita scripts, estilos e imagens do próprio servidor:
+// nada de script ou atributo style inline (por isso o tema é aplicado por public/js/tema.js) nem de CDN.
 const SEGURANCA = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'same-origin',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; "
     + "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   ...(config.https || opcoesAuth.urlPublica?.startsWith('https:') ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };
-
-function servirEstatico(url, res) {
-  const [prefixo, base] = PASTAS.find(([p]) => url.pathname.startsWith(p));
-  const relativo = decodeURIComponent(url.pathname.slice(prefixo.length)) || 'index.html';
-  const arquivo = path.resolve(base, relativo);
-  if (!arquivo.startsWith(base + path.sep)) { res.writeHead(403).end(); return; }
-  fs.readFile(arquivo, (erro, conteudo) => {
-    if (erro) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Não encontrado');
-      return;
-    }
-    res.writeHead(200, {
-      'Content-Type': TIPOS[path.extname(arquivo)] || 'application/octet-stream',
-      // Fontes e ícones da marca quase nunca mudam: ficam uma semana em cache. O resto é revalidado sempre.
-      'Cache-Control': url.pathname.startsWith('/marca/') ? 'public, max-age=604800' : 'no-cache',
-    });
-    res.end(conteudo);
-  });
-}
 
 async function tratar(req, res) {
   for (const [nome, valor] of Object.entries(SEGURANCA)) res.setHeader(nome, valor);
@@ -118,7 +95,7 @@ async function tratar(req, res) {
       return;
     }
   }
-  servirEstatico(url, res);
+  await servirEstatico(req, res, url);
 }
 
 // Falha inesperada (ex.: banco fora do ar) responde 500 em vez de derrubar o processo.

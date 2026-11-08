@@ -1,3 +1,4 @@
+// Tela "Parâmetros do ciclo": trava de alçada, pesos histórico/tamanho, curva de sazonalidade e janela de histórico.
 import { get, post, put } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarDataHora } from './ui.js';
 

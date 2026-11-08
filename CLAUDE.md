@@ -78,6 +78,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   entra nela (e numa migração), não copiando código de gerente.
 - **O servidor é a autoridade de acesso.** Toda rota declara a permissão em `src/api.js` e a etapa do fluxo é
   conferida em `exigirEdicao` (`src/mesa.js`); a interface só esconde o que o perfil não pode usar.
+- **Responsivo** (desde 07/11/2026): até 1024 px o menu lateral vira gaveta (`body.menu-aberto`, botão
+  `#abrir-menu` em `public/js/main.js`); até 600 px é o leiaute de celular (diálogo encostado embaixo, conciliação da
+  Mesa sem ficar fixa). Larguras pelas variáveis `--lateral-largura` e `--gutter`. Tela nova: conferir a 390, 820 e
+  1366 px, nos dois temas.
 - **Cores só por variáveis CSS** (`public/styles.css`): o tema escuro redefine os tokens em
   `:root[data-tema="escuro"]` e em `@media (prefers-color-scheme: dark)`. Cor fixa nova quebra o tema escuro.
   O tema é controlado só por `public/js/tema.js` (script clássico no `<head>`, também nas páginas de login): aplica
@@ -112,10 +116,11 @@ usuário (a SPA não recarrega só com mudança de hash).
 | Senhas (scrypt, senha temporária, regras) e CLI de usuários | `src/senhas.js`, `src/usuarios-cli.js` |
 | Configuração por variáveis de ambiente | `src/config.js` (referência em `docs/VARIAVEIS-AMBIENTE.md`) |
 | API HTTP e servidor | `src/api.js`, `server.js` |
+| Arquivos estáticos (ETag/304, Brotli/gzip, travessia de pasta) | `src/estatico.js` |
 | Interface | `public/index.html`, `public/js/*.js` (tema em `public/js/tema.js`), `public/styles.css` |
 | Pacote e deploy Linux (produção) | `deploy/empacotar-linux.mjs`, `deploy/linux/*` |
 | Instalação no Windows Server | `scripts/*.ps1`, `empacotar.ps1` |
-| Testes (`test/apoio.js` escolhe SQLite ou MySQL) | `test/*.test.js` |
+| Testes (`test/apoio.js` escolhe SQLite ou MySQL; `test/servidor-apoio.js` sobe o `server.js`) | `test/*.test.js` |
 
 ### Banco
 
@@ -243,8 +248,12 @@ usuário (a SPA não recarrega só com mudança de hash).
   por `obterUsuario`. Sempre deve restar um administrador ativo.
 - Auditoria: toda chamada que altera dados, além de LOGIN, LOGIN_NEGADO, LOGOUT, ACESSO_NEGADO e MIGRACAO.
   Importações só são auditadas na carga real (`simular === false`).
-- Cabeçalhos de segurança (CSP restritiva, X-Frame-Options DENY, HSTS com https) em `server.js`. Não use
-  scripts inline nem CDNs: a CSP bloqueia (por isso o tema é aplicado por `public/js/tema.js`, script externo).
+- Cabeçalhos de segurança (CSP restritiva, X-Frame-Options DENY, COOP, CORP, Permissions-Policy, HSTS com https) em
+  `server.js`. A CSP não aceita script **nem estilo** inline nem CDN: nada de `<script>` sem `src`, `style="..."`,
+  `<style>` ou `onclick=` (o `test/seguranca.test.js` confere). Tamanho ou posição calculados vão pelo DOM
+  (`el.style.width = ...`, permitido) ou por classe. O tema é aplicado por `public/js/tema.js`, script externo.
+- Erro inesperado: a API e o login respondem uma mensagem genérica e o detalhe vai para o log. Formulário POST em
+  `/auth/*` com `Origin` diferente do `PUBLIC_URL` e do `Host` é recusado (login CSRF).
 
 | Permissão | Administrador | Planejador master | GRD | Planejador agência |
 |---|:-:|:-:|:-:|:-:|

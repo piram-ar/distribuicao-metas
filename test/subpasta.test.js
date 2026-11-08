@@ -1,17 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { caminhoBase } from '../src/config.js';
+import { raiz, subirServidor, entrarSimulado } from './servidor-apoio.js';
 
 // Publicação em subpasta (PUBLIC_URL https://apps.cooperativa.com.br/metas): o servidor real (server.js) com SQLite,
 // do jeito que o Apache repassa (ProxyPass /metas/ http://127.0.0.1:3000/metas/).
-
-const raiz = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('subpasta: caminho base tirado do PUBLIC_URL', () => {
   assert.equal(caminhoBase(null), '');
@@ -21,31 +16,8 @@ test('subpasta: caminho base tirado do PUBLIC_URL', () => {
   assert.equal(caminhoBase('https://apps.coop.com.br/sistemas/metas/'), '/sistemas/metas');
 });
 
-const portaLivre = () => new Promise((resolve) => {
-  const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
-});
-
-async function subirServidor(publicUrl, porta, pasta) {
-  const env = { ...process.env, APP_ENV: 'development', AUTH_MODE: 'simulado', HOST: '127.0.0.1', PORT: String(porta),
-    PUBLIC_URL: publicUrl, DB_CLIENT: 'sqlite', DB_PATH: path.join(pasta, 'metas.db') };
-  const filho = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { cwd: raiz, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = '';
-  await new Promise((resolve, reject) => {
-    const limite = setTimeout(() => reject(new Error(`O servidor não subiu:\n${log}`)), 20000);
-    const ler = (p) => { log += p; if (log.includes('Distribuição de Metas em')) { clearTimeout(limite); resolve(); } };
-    filho.stdout.on('data', ler);
-    filho.stderr.on('data', ler);
-    filho.on('exit', (codigo) => { clearTimeout(limite); reject(new Error(`O servidor saiu (código ${codigo}):\n${log}`)); });
-  });
-  return filho;
-}
-
 test('subpasta: o servidor responde só dentro dela, com links, redirecionamentos e cookie no prefixo', async () => {
-  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'metas-subpasta-'));
-  const porta = await portaLivre();
-  const base = `http://localhost:${porta}`;
-  const filho = await subirServidor(`${base}/metas`, porta, pasta);
-  const chamar = (caminho, opcoes = {}) => fetch(base + caminho, { redirect: 'manual', ...opcoes });
+  const { chamar, encerrar } = await subirServidor({ publicUrl: (porta) => `http://localhost:${porta}/metas` });
   try {
     // Fora da subpasta: nada (o resto do nome é de outros sistemas).
     assert.equal((await chamar('/')).status, 404);
@@ -66,16 +38,11 @@ test('subpasta: o servidor responde só dentro dela, com links, redirecionamento
     assert.match(login, /href="\/metas\/styles\.css"/);
     assert.match(login, /src="\/metas\/js\/tema\.js"/);
     assert.match(login, /action="\/metas\/auth\/simular"/);
-    const usuarioId = login.match(/name="usuario_id" value="(\d+)"/)[1];
 
-    const entrada = await chamar('/metas/auth/simular', {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: `usuario_id=${usuarioId}`,
-    });
+    const { entrada, sessao } = await entrarSimulado(chamar, '/metas');
     assert.equal(entrada.status, 302);
     assert.equal(entrada.headers.get('location'), '/metas/');
-    const cookie = entrada.headers.getSetCookie().find((c) => c.startsWith('metas_sessao='));
-    assert.match(cookie, /Path=\/metas\//);
-    const sessao = cookie.split(';')[0];
+    assert.match(entrada.headers.getSetCookie().find((c) => c.startsWith('metas_sessao=')), /Path=\/metas\//);
 
     const pagina = await chamar('/metas/', { headers: { cookie: sessao } });
     assert.equal(pagina.status, 200);
@@ -98,9 +65,7 @@ test('subpasta: o servidor responde só dentro dela, com links, redirecionamento
     assert.equal(saida.headers.get('location'), '/metas/auth/login');
     assert.match(saida.headers.getSetCookie().find((c) => c.startsWith('metas_sessao=')), /Path=\/metas\/.*Max-Age=0/);
   } finally {
-    filho.kill();
-    await new Promise((r) => (filho.exitCode !== null ? r() : filho.once('exit', r)));
-    fs.rmSync(pasta, { recursive: true, force: true });
+    await encerrar();
   }
 });
 

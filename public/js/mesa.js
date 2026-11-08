@@ -1,3 +1,5 @@
+// Tela "Mesa de distribuição": matriz segmento × produto da agência, grade editável por grupo e mês, conciliação
+// com a meta em tempo real (mesmo motor do servidor), travas, fluxo de validação e repactuação.
 import { get, post, put } from './api.js';
 import {
   esc, toast, erroToast, confirmar, modal, opcoesHtml, estadoVazio, formatarValor, formatarComUnidade,

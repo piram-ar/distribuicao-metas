@@ -1,3 +1,6 @@
+// API HTTP (/api/*): tabela de rotas com a permissão de cada uma, leitura do corpo JSON, proteção contra CSRF
+// (cabeçalho X-Metas-Requisicao), auditoria das alterações e conversão dos erros de negócio e do banco em respostas
+// 4xx legíveis. Erros inesperados vão para o log com o detalhe; o navegador recebe só uma mensagem genérica.
 import fs from 'node:fs';
 import { ErroNegocio } from './erros.js';
 import { ENTIDADES, layoutCadastro } from './entidades.js';
@@ -295,7 +298,10 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
           if (req.method !== 'GET' && req.headers['x-metas-requisicao'] !== '1') throw new ErroNegocio(403, 'Requisição recusada (cabeçalho de origem ausente).');
           if (r.permissao) acesso.exigir(usuario, r.permissao);
         }
-        const p = Object.fromEntries(r.chaves.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+        let p;
+        try { p = Object.fromEntries(r.chaves.map((k, i) => [k, decodeURIComponent(m[i + 1])])); } catch {
+          throw new ErroNegocio(400, 'Endereço inválido.');
+        }
         const corpo = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await lerCorpo(req) : {};
         const q = Object.fromEntries(url.searchParams);
         const resultado = (await r.fn({ p, q, corpo, usuario, req, res })) ?? { ok: true };
@@ -314,7 +320,11 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
               await acesso.auditar(db, { usuario: usuario.login, acao: 'ACESSO_NEGADO', detalhe: `${req.method} ${url.pathname}`, ip: auth?.ipDe(req) ?? null });
             }
             enviarJson(res, e.status, { erro: e.message, detalhes: e.detalhes });
-          } else { console.error(e); enviarJson(res, 500, { erro: `Erro interno: ${e.message}` }); }
+          } else {
+            // O detalhe (SQL, caminho, pilha) fica só no log do servidor; o navegador recebe a mensagem genérica.
+            console.error(`[${new Date().toISOString()}] Erro em ${req.method} ${url.pathname}:`, e);
+            enviarJson(res, 500, { erro: 'Erro interno. O detalhe foi registrado no log do servidor.' });
+          }
         } catch (falha) {
           console.error(falha);
           if (!res.headersSent) enviarJson(res, 500, { erro: 'Erro interno.' });

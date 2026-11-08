@@ -3,6 +3,42 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v1.9.1 — 07/11/2026 · Revisão de código, segurança, leveza e visual responsivo
+
+Pedido: revisar o código para deixá-lo limpo e documentado, testar a segurança, deixar a ferramenta o mais leve
+possível e, com o material da marca já embarcado, tornar a interface mais atraente e responsiva.
+
+Entregue:
+- **Segurança:** a CSP deixou de aceitar estilo inline (`style-src 'self'`; a barra de progresso do Painel recebe a
+  largura pelo DOM) e imagem `data:`. Cabeçalhos novos: `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`
+  e `Permissions-Policy`. Erro inesperado da API ou do login não mostra mais a mensagem interna (SQL, caminho): ela
+  fica no log e o navegador recebe uma mensagem genérica. Endereço malformado (`%E0%A4%A`) responde 400 em vez de 500.
+  Formulário de login vindo de outro site (cabeçalho `Origin` diferente) é recusado (login CSRF). Formulário de login
+  grande demais encerra a conexão e rejeita a leitura, em vez de deixar a requisição pendurada.
+- **Testes de segurança** (`test/seguranca.test.js`, com o servidor real): cabeçalhos em páginas, arquivos, API e
+  login; ausência de script, estilo e evento inline; travessia de pasta (`..%2f`, `%2e%2e`, `%5c`, byte nulo); sessão
+  inválida, falta do cabeçalho anti-CSRF, JSON e parâmetros inválidos; login de outra origem; atributos do cookie.
+  `npm audit` sem vulnerabilidades.
+- **Leveza:** os arquivos estáticos (`src/estatico.js`) têm ETag e resposta 304, e os textos e as fontes vão
+  comprimidos com Brotli ou gzip (feito uma vez por arquivo e guardado em memória). Medido com Brotli: o CSS cai de 50
+  KB para 10 KB, a Mesa (`mesa.js`) de 42 KB para 11 KB, a planilha SheetJS (carregada só na importação e
+  exportação) de 1 MB para 225 KB, as fontes TTF para cerca de 40% e as OTF para 51–58%. Antes, tudo fora de `/marca/` era baixado de novo a cada abertura.
+- **Visual e responsivo:** menu lateral vira gaveta com barra superior até 1024 px; indicadores em 4 colunas ou 2 × 2,
+  sem sobrar um sozinho (consulta de contêiner); celular com diálogos encostados embaixo, conciliação da Mesa em duas
+  colunas e sem ficar fixa, tabelas sem quebra de linha (rolam de lado) e rodapé curto; alvos de 40 px em tela de
+  toque; monitores a partir de 1800 px com texto maior. Acabamento com os elementos da marca: traço verde inclinado a
+  8° sob o título da tela, faixa inclinada no topo dos indicadores e no pé do menu, ícones em quadrado suave,
+  sombras e transições curtas (desligadas com "reduzir movimento"), título da aba com o nome da tela e estilo de
+  impressão.
+- **Limpeza:** função sem uso removida (`lerTabelasSqlite`); cabeçalho explicativo nos módulos que não tinham; os
+  testes que sobem o servidor compartilham `test/servidor-apoio.js`.
+
+Decisões:
+- Fontes continuam em TTF/OTF: converter para WOFF2 mexeria em fontes licenciadas (Calibri, Monitor Con Pro). A
+  compressão na transferência dá quase o mesmo ganho sem alterar os arquivos.
+- O ícone do botão "Menu" são três traços em CSS, não um ícone de biblioteca (o manual não tem esse ícone).
+- Conferido no navegador (Chrome) a 390, 768, 820, 1024, 1366 e 1920 px, nos temas claro e escuro.
+
 ## v1.9.0 — 04/11/2026 · Segmento como qualificador e agência segmentada
 
 Pedido: carteira e grupo, e grupo e gerente, não precisam ser do mesmo segmento, porque há desvios conforme o tipo de

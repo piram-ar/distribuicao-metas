@@ -1,3 +1,4 @@
+// Tela "Usuários e acessos": cadastro de usuários e perfis, senhas temporárias, agências vinculadas e auditoria.
 import { get, post, put, patch, del } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarDataHora, lerPreferencia, gravarPreferencia } from './ui.js';
 

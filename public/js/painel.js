@@ -84,7 +84,7 @@ export async function telaPainel(raiz, ctx) {
             <span class="selo selo-${classe}">${esc(texto)}</span>
           </div>
           <div class="progresso" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Combinações fechadas">
-            <span style="width:${pct}%"></span></div>
+            <span data-pct="${pct}"></span></div>
           <p class="sub">${f.pares_fechados} de ${f.pares} combinações Segmento × Produto fechadas.</p>
           ${f.pendencias.length && f.fluxo.status !== 'VALIDADA' ? `<ul class="lista-pendencias">${f.pendencias.slice(0, 4).map((p) => `<li>${esc(p)}</li>`).join('')}
             ${f.pendencias.length > 4 ? `<li class="muted">e mais ${f.pendencias.length - 4}…</li>` : ''}</ul>` : ''}
@@ -92,6 +92,9 @@ export async function telaPainel(raiz, ctx) {
         </article>`;
       }).join('') : estadoVazio(...semEscopo)}
     </section>`;
+
+  // A CSP não aceita atributo style no HTML: a largura da barra é aplicada pelo DOM.
+  raiz.querySelectorAll('.progresso [data-pct]').forEach((barra) => { barra.style.width = `${barra.dataset.pct}%`; });
 
   raiz.querySelectorAll('[data-indicador]').forEach((b) => b.addEventListener('click', () => {
     const ind = INDICADORES[b.dataset.indicador];

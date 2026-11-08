@@ -1,3 +1,5 @@
+// Ponto de entrada da interface: roteador por hash (#/tela), controle de acesso às telas, sessão do usuário,
+// seletor de ciclo e menu lateral (gaveta em telas estreitas).
 import { get, post, endereco } from './api.js';
 import { esc, erroToast, estadoVazio, lerPreferencia, gravarPreferencia } from './ui.js';
 import { telaPainel } from './painel.js';
@@ -53,7 +55,13 @@ function rotaAtual() {
 
 async function renderizar() {
   const { tela, params } = rotaAtual();
-  document.querySelectorAll('#menu a').forEach((a) => a.classList.toggle('ativo', a.dataset.tela === tela));
+  document.querySelectorAll('#menu a').forEach((a) => {
+    a.classList.toggle('ativo', a.dataset.tela === tela);
+    if (a.dataset.tela === tela) {
+      a.setAttribute('aria-current', 'page');
+      document.title = `${a.textContent.trim()} · Distribuição de Metas`;
+    } else a.removeAttribute('aria-current');
+  });
   const raiz = document.getElementById('conteudo');
   ctx.guarda = null;
   const [funcao, permissao] = TELAS[tela];
@@ -88,6 +96,20 @@ function montarUsuario() {
   });
   document.querySelectorAll('#menu a').forEach((a) => { a.hidden = !ctx.pode(TELAS[a.dataset.tela][1]); });
 }
+
+// Em telas estreitas (até 1024 px, ver styles.css) o menu lateral vira uma gaveta aberta pelo botão "Menu".
+const botaoMenu = document.getElementById('abrir-menu');
+function alternarMenu(aberto) {
+  document.body.classList.toggle('menu-aberto', aberto);
+  botaoMenu.setAttribute('aria-expanded', String(aberto));
+  if (aberto) document.querySelector('#menu a:not([hidden])')?.focus();
+}
+botaoMenu.addEventListener('click', () => alternarMenu(!document.body.classList.contains('menu-aberto')));
+document.getElementById('veu').addEventListener('click', () => alternarMenu(false));
+document.getElementById('menu').addEventListener('click', (e) => { if (e.target.closest('a')) alternarMenu(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('menu-aberto')) { alternarMenu(false); botaoMenu.focus(); }
+});
 
 window.addEventListener('hashchange', () => {
   if (ctx.guarda && !ctx.guarda()) {

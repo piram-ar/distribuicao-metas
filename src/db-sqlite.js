@@ -672,9 +672,3 @@ export function abrirSqlite(arquivo) {
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }
-
-// Tabelas e colunas de um banco SQLite (usado na cópia SQLite → MySQL).
-export function lerTabelasSqlite(arquivo) {
-  const con = new DatabaseSync(arquivo, { readOnly: true });
-  return { con, colunas: (tabela) => con.prepare(`SELECT name FROM pragma_table_info('${tabela}')`).all().map((c) => c.name) };
-}

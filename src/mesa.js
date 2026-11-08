@@ -1,3 +1,5 @@
+// Mesa de distribuição: geração da sugestão por grupo de carteira (motor em shared/engine.js), ajustes, travas de
+// alçada, repactuação no meio do ciclo e o fluxo de validação por agência (rascunho → enviada → validada).
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
 import { pode } from './acesso.js';

@@ -1,3 +1,5 @@
+// Utilitários da interface: escape de HTML (todo texto vindo do servidor passa por esc), formatação de números e
+// datas, avisos (toasts), diálogos modais, download de arquivos e preferências do usuário no navegador.
 import { formatarComUnidade, formatarValor } from '../shared/numeros.js';
 
 export { formatarComUnidade, formatarValor };

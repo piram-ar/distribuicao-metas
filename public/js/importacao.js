@@ -1,3 +1,4 @@
+// Tela "Importação de dados": escolhe o tipo de carga (metas, histórico, posição) e abre o assistente de importação.
 import { get } from './api.js';
 import { esc, erroToast, modal, formatarDataHora, estadoVazio } from './ui.js';
 import { montarAssistente, tabelaMensagens, baixarErros } from './assistente-importacao.js';
