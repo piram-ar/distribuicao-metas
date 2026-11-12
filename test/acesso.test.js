@@ -258,3 +258,23 @@ test('login pelo Entra ID: vincula o oid no primeiro acesso, recusa usuário nã
     await srv.fechar();
   }
 });
+
+test('parâmetros do ciclo: peso associados × saldo', async () => {
+  const db = await novoBanco();
+  const srv = await subirServidor(db, { modo: 'simulado' });
+  try {
+    const master = await entrarSimulado(srv, db, 'master@exemplo.coop');
+    const salvo = await srv.chamar('PUT', `/api/ciclos/${ANO}`, { cookie: master, corpo: { peso_historico: 60, peso_associados: 70 } });
+    assert.equal(salvo.status, 200);
+    assert.equal(salvo.dados.peso_associados_bp, 7000);
+    assert.equal(salvo.dados.peso_historico_bp, 6000);
+    // Sem o campo, mantém o valor salvo; fora de 0–100%, recusa.
+    assert.equal((await srv.chamar('PUT', `/api/ciclos/${ANO}`, { cookie: master, corpo: { peso_historico: 50 } })).dados.peso_associados_bp, 7000);
+    assert.equal((await srv.chamar('PUT', `/api/ciclos/${ANO}`, { cookie: master, corpo: { peso_associados: 150 } })).status, 422);
+    // Ciclo novo copiado de outro herda o peso.
+    const novo = await srv.chamar('POST', '/api/ciclos', { cookie: master, corpo: { ano: 2031, copiar_de: ANO } });
+    assert.equal(novo.dados.peso_associados_bp, 7000);
+  } finally {
+    await srv.fechar();
+  }
+});

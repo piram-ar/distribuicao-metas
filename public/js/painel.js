@@ -20,6 +20,10 @@ const INDICADORES = {
     ajuda: 'Toda agência precisa, em cada segmento, de ao menos um grupo ativo com carteira ativa, e a falta dele impede enviar e validar. Ajuste os grupos ou marque a agência como segmentada no cadastro dela.',
     valor: () => 'Não',
   },
+  carteiras_sem_associados: {
+    titulo: 'Carteiras sem posição de associados', icone: 'i-cadastros', coluna: 'Carteira', cadastro: 'carteiras', destino: 'carteiras',
+    ajuda: 'Carteiras ativas sem o produto 1 (associados) na posição mais recente importada: na sugestão, entram só pelo saldo do produto. Importe a posição em Importação de dados.',
+  },
 };
 
 // Selo da etapa do fluxo de cada agência no ciclo.
@@ -62,7 +66,8 @@ export async function telaPainel(raiz, ctx) {
       <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas</span><strong>${validadas} / ${filiais.length}</strong></div>
       <div class="kpi ${enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${enviadas}</strong></div>
       <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas</span><strong>${fechados} / ${pares}</strong></div>
-      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong></div>
+      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
+        <small>Tamanho: associados ${(ciclo.peso_associados_bp ?? 5000) / 100}% · saldo ${(10000 - (ciclo.peso_associados_bp ?? 5000)) / 100}%</small></div>
     </section>
     <h2 class="titulo-secao">Estrutura das carteiras</h2>
     <section class="kpis">

@@ -3,6 +3,45 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.0.0 — 12/11/2026 · Posição da carteira por produto
+
+Pedido: deixar de usar o cadastro da carteira (associados ativos e potencial financeiro) no cálculo e medir o tamanho
+do grupo por produto, a partir de uma posição importada produto a produto, mantendo associados e inadimplência como
+ajustes.
+
+Entregue:
+- **Posição por produto:** layout `data_base | codigo_carteira | codigo_produto | saldo` (sem segmento: a carteira já o
+  define). Para cada produto vale a data-base mais recente importada dele. Saldo negativo é aceito e conta como zero.
+- **Cálculo:** P = (participação no saldo do produto × peso_saldo + participação em associados × peso_associados) ×
+  (1 − inadimplência), normalizado. Associados = produto 1; inadimplência do grupo = produto 15 ÷ produto 22,
+  calculada pela ferramenta. Produto sem posição (fluxo) vai só pelos associados; carteira sem posição do produto
+  entra com saldo zero e continua contando pelos associados.
+- **Parâmetro do ciclo:** peso associados × saldo (padrão 50/50), num segundo slider em Parâmetros, abaixo de
+  "Tamanho do grupo". Aparece no Painel e na memória de cálculo da Mesa, que ganhou as colunas Saldo, Associados e
+  Inadimplência.
+- **Produtos de referência:** 1 Associados (recebe meta e distribui a própria meta), 15 Saldo Inadimplência e 22 Saldo
+  Crédito Total. Criados pela migração e pelo seed; não mudam de código, não inativam nem saem.
+- **Produto extra:** marcação no cadastro. Não recebe meta e não aparece na Mesa; só entra na posição.
+- **Cadastro da carteira** sem associados ativos e potencial financeiro (formulário, importação e modelos).
+- **Painel:** indicador de carteiras sem posição de associados (aviso, não bloqueia o envio).
+- **Dados de exemplo:** posição por produto em 30/09/2026 (associados, inadimplência, crédito total e RDC), histórico
+  mensal de entrada de associados e meta do produto 1 nos ciclos 2026 e 2027.
+- **Migração** (SQLite 6 → 7, MySQL 5 → 6): remove as duas colunas da carteira, apaga as posições antigas (sem
+  correspondência no formato novo), cria as colunas novas e os produtos 1, 15 e 22, e registra tudo na auditoria.
+
+Decisões:
+- O cálculo identifica associados, inadimplência e crédito total pelo **código do produto** (1, 15, 22), não por uma
+  classificação; a classificação ("produto extra") só decide se o produto vai para a Mesa.
+- Posições antigas são descartadas, não convertidas: exige uma carga nova da posição por produto.
+- Se o 15 ou o 22 já tiverem meta ou distribuição, a migração não os marca como extras e registra o conflito.
+- Data-base por produto, no banco todo: um arquivo novo de um produto que não traga alguma carteira deixa essa
+  carteira com saldo zero naquele produto.
+- Mudança destrutiva ou com dados incompatíveis: a migração ajusta as tabelas sozinha e o seed já traz os dados no
+  formato novo; não há documento de deploy à parte.
+- A cópia SQLite → MySQL apaga os produtos 1, 15 e 22 que a criação do esquema pôs no MySQL vazio, para trazê-los da
+  origem com os ids dela.
+- Não rodou num MySQL (`npm run test:mysql` pendente, como nas versões 1.7 a 1.9).
+
 ## v1.9.1 — 07/11/2026 · Revisão de código, segurança, leveza e visual responsivo
 
 Pedido: revisar o código para deixá-lo limpo e documentado, testar a segurança, deixar a ferramenta o mais leve

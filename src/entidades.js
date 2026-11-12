@@ -125,8 +125,6 @@ export const ENTIDADES = {
         nome: 'grupo_carteira_id', rotulo: 'Grupo de carteira', tipo: 'ref', ref: 'grupos_carteira', coluna: 'grupo_carteira',
         exemplo: 'Varejo Urbano Centro', vinculo: 'carteira_grupo',
       },
-      { nome: 'qtd_associados_ativos', rotulo: 'Associados ativos', tipo: 'inteiro', exemplo: '640' },
-      { nome: 'potencial_financeiro_estimado', rotulo: 'Potencial financeiro (R$)', tipo: 'moeda', exemplo: '18.500.000,00' },
       STATUS,
       VIGENCIA,
     ],
@@ -173,6 +171,10 @@ export const ENTIDADES = {
       {
         nome: 'aceita_negativo', rotulo: 'Aceita números negativos', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
         ajuda: 'Fluxo/Produção: permite meta e valores mensais negativos (ex.: captação líquida). Estoque/Saldo sempre aceita.',
+      },
+      {
+        nome: 'extra', rotulo: 'Produto extra (não recebe meta)', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
+        ajuda: 'Só entra na posição da carteira (ex.: saldo inadimplente). Não recebe meta e não aparece na Mesa.',
       },
       STATUS,
     ],

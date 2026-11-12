@@ -45,7 +45,7 @@ test('carteiras são cadastradas na agência e o grupo pode ser de outro segment
   const r = await importarCadastro(db, 'carteiras', [
     {
       _linha: 2, codigo_carteira: 'c0101-10', nome: 'Varejo Centro IV', codigo_filial: '0101', codigo_segmento: 'PF-VAR',
-      grupo_carteira: 'Varejo Urbano Centro', qtd_associados_ativos: '1.200', potencial_financeiro_estimado: '18.500.000,00', data_vigencia: '01/10/2026',
+      grupo_carteira: 'Varejo Urbano Centro', data_vigencia: '01/10/2026',
     },
     // Sem grupo: fica disponível para ser incluída depois no cadastro do grupo.
     { _linha: 3, codigo_carteira: 'C0101-11', nome: 'Avulsa', codigo_filial: '0101', codigo_segmento: 'PF-VAR' },
@@ -57,8 +57,8 @@ test('carteiras são cadastradas na agência e o grupo pode ser de outro segment
   assert.equal(r.incluidas, 3);
   assert.equal(r.linhas_com_erro, 2);
   const nova = await db.get("SELECT * FROM carteiras WHERE codigo_carteira = 'C0101-10'");
-  assert.equal(nova.qtd_associados_ativos, 1200);
-  assert.equal(nova.potencial_financeiro_estimado, 1_850_000_000);
+  // v2.0: associados e potencial saíram do cadastro da carteira (o tamanho vem da posição por produto).
+  assert.ok(!('qtd_associados_ativos' in nova) && !('potencial_financeiro_estimado' in nova));
   assert.equal((await db.get('SELECT inicio FROM vinculos_carteira_grupo WHERE carteira_id = ?', nova.id)).inicio, '2026-10-01');
   assert.equal((await db.get("SELECT grupo_carteira_id FROM carteiras WHERE codigo_carteira = 'C0101-11'")).grupo_carteira_id, null);
   const empresas = await db.get("SELECT id FROM grupos_carteira WHERE nome = 'Empresas Centro'");

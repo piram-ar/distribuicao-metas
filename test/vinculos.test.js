@@ -353,7 +353,7 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   antigo.close();
 
   const db = await abrirBanco(arquivo);
-  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 6);
+  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 7);
   const g = await um(db, 'SELECT * FROM grupos_carteira WHERE id = 1');
   assert.equal(g.gerente_id, 1); // o gerente mais frequente nas carteiras do grupo
   assert.equal(g.segmento_id, 1); // preenchido pelo segmento único das carteiras
@@ -378,10 +378,15 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   assert.ok(await um(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'index' AND name = 'ix_carteiras_grupo' AND tbl_name = 'carteiras'"));
   const nota = JSON.parse((await um(db, "SELECT detalhe FROM auditoria WHERE acao = 'MIGRACAO'")).detalhe);
   assert.equal(nota.carteiras_com_gerente_diferente_do_grupo, 1);
+  // v2.0: carteira sem associados e potencial; produtos de referência criados; posição por produto.
+  assert.ok(!(await um(db, "SELECT 1 AS x FROM pragma_table_info('carteiras') WHERE name IN ('qtd_associados_ativos', 'potencial_financeiro_estimado')")));
+  assert.deepEqual((await db.all("SELECT codigo, extra FROM produtos WHERE codigo IN ('1', '15', '22') ORDER BY id")).map((p) => [p.codigo, p.extra]),
+    [['1', 0], ['15', 1], ['22', 1]]);
+  assert.ok(await um(db, "SELECT 1 AS x FROM pragma_table_info('posicao_carteira') WHERE name = 'produto_id'"));
   // Reabrir não migra de novo e as FKs continuam íntegras.
   await db.fechar();
   const deNovo = await abrirBanco(arquivo);
   assert.equal((await deNovo.all('PRAGMA foreign_key_check')).length, 0);
-  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 1);
+  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 2); // 1.2 e 2.0
   await deNovo.fechar();
 });

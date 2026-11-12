@@ -7,6 +7,14 @@ import { transacao, classificarErroSql } from './db.js';
 import { registrarVinculo, lerVigencia, definirCarteirasDoGrupo, segmentosSemGrupo, TIPOS_VINCULO } from './vinculos.js';
 import { parseCentavos } from '../shared/numeros.js';
 import { aceitaNegativo } from '../shared/engine.js';
+import { CODIGO_ASSOCIADOS, ehProdutoReferencia } from '../shared/produtos-referencia.js';
+
+// Os produtos 1, 15 e 22 são usados pelo cálculo da sugestão pelo código: não mudam de código, não saem nem inativam.
+const exigirNaoReferencia = (produto, acao) => {
+  if (produto && ehProdutoReferencia(produto.codigo)) {
+    throw new ErroNegocio(409, `O produto ${produto.codigo} (${produto.nome}) não pode ser ${acao}: o cálculo da sugestão depende dele.`);
+  }
+};
 
 function definicao(nome) {
   const def = ENTIDADES[nome];
@@ -110,7 +118,18 @@ const REGRAS = {
     if (reg.grd_id && atual?.grd_id !== reg.grd_id && !(await ativo(db, 'grds', reg.grd_id))) throw new ErroNegocio(422, 'O GRD está inativo.');
   },
   async produtos(db, reg, atual) {
+    const extra = Number(reg.extra) === 1;
+    if (extra && String(reg.codigo).trim().toUpperCase() === CODIGO_ASSOCIADOS) {
+      throw new ErroNegocio(422, `O produto ${CODIGO_ASSOCIADOS} (associados) recebe meta: não pode ser produto extra.`);
+    }
     if (!atual) return;
+    if (String(reg.codigo).trim().toUpperCase() !== String(atual.codigo).trim().toUpperCase()) exigirNaoReferencia(atual, 'alterado de código');
+    // Produto extra não recebe meta: só pode ser marcado se ainda não tem meta nem distribuição.
+    if (extra && Number(atual.extra) !== 1) {
+      const { n } = await db.get(`SELECT (SELECT COUNT(*) FROM metas_matriz WHERE produto_id = ?)
+        + (SELECT COUNT(*) FROM distribuicoes WHERE produto_id = ?) AS n`, atual.id, atual.id);
+      if (n) throw new ErroNegocio(422, 'O produto já tem metas ou distribuições: um produto extra não recebe meta. Retire-as antes de marcar "Produto extra".');
+    }
     if (atual.unidade_medida !== reg.unidade_medida || atual.natureza_meta !== reg.natureza_meta) {
       const { n } = await db.get('SELECT COUNT(*) AS n FROM metas_matriz WHERE produto_id = ?', atual.id);
       if (n) throw new ErroNegocio(422, 'Unidade e natureza não podem mudar: o produto já possui metas cadastradas.');
@@ -127,6 +146,9 @@ const REGRAS = {
 
 // Inativação: quem ainda tem vínculos vigentes precisa entregá-los antes (desligamento, promoção).
 const ANTES_DE_INATIVAR = {
+  async produtos(db, id) {
+    exigirNaoReferencia(await db.get('SELECT codigo, nome FROM produtos WHERE id = ?', id), 'inativado');
+  },
   async grds(db, id) {
     const { n } = await db.get('SELECT COUNT(*) AS n FROM filiais WHERE grd_id = ?', id);
     if (n) throw new ErroNegocio(409, `O GRD ainda gere ${n} agência(s). Transfira as agências para outro GRD (botão "Agências") antes de desligar.`);
@@ -260,10 +282,11 @@ export async function alterarStatus(db, nome, id, status, { vigencia = null, usu
 }
 
 // Pendências de estrutura para o Painel, nas agências do escopo (null = todas): carteiras ativas sem grupo,
-// grupos ativos sem gerente, grupos com carteiras sem a carteira principal e segmentos sem grupo na agência.
+// grupos ativos sem gerente, grupos com carteiras sem a carteira principal, segmentos sem grupo na agência e carteiras
+// ativas sem posição de associados (produto 1) na data-base mais recente dele (aviso: não impede enviar).
 export async function pendenciasEstrutura(db, permitidas = null) {
   const doEscopo = (linhas) => linhas.filter((l) => !permitidas || permitidas.has(l.filial_id));
-  const [carteiras, semGerente, semPrincipal, semGrupo] = await Promise.all([
+  const [carteiras, semGerente, semPrincipal, semGrupo, semAssociados] = await Promise.all([
     db.all(`SELECT c.id, c.codigo_carteira, c.nome, c.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
       FROM carteiras c JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id
       WHERE c.status = 'ATIVO' AND c.grupo_carteira_id IS NULL ORDER BY f.codigo_filial, c.codigo_carteira`),
@@ -275,10 +298,16 @@ export async function pendenciasEstrutura(db, permitidas = null) {
       WHERE g.carteira_principal_id IS NULL AND EXISTS (SELECT 1 FROM carteiras c WHERE c.grupo_carteira_id = g.id)
       ORDER BY f.codigo_filial, g.nome`),
     segmentosSemGrupo(db),
+    db.all(`SELECT c.id, c.codigo_carteira, c.nome, c.filial_id, f.codigo_filial, f.nome AS filial_nome, s.nome AS segmento_nome
+      FROM carteiras c JOIN filiais f ON f.id = c.filial_id JOIN segmentos s ON s.id = c.segmento_id
+      WHERE c.status = 'ATIVO' AND NOT EXISTS (SELECT 1 FROM posicao_carteira p JOIN produtos pr ON pr.id = p.produto_id
+        WHERE pr.codigo = ? AND p.carteira_id = c.id
+          AND p.data_base = (SELECT MAX(x.data_base) FROM posicao_carteira x WHERE x.produto_id = pr.id))
+      ORDER BY f.codigo_filial, c.codigo_carteira`, CODIGO_ASSOCIADOS),
   ]);
   return {
     carteiras_sem_grupo: doEscopo(carteiras), grupos_sem_gerente: doEscopo(semGerente), grupos_sem_principal: doEscopo(semPrincipal),
-    segmentos_sem_grupo: doEscopo(semGrupo),
+    segmentos_sem_grupo: doEscopo(semGrupo), carteiras_sem_associados: doEscopo(semAssociados),
   };
 }
 
@@ -401,6 +430,7 @@ export async function importarCadastro(db, nome, linhas, { simular = true, arqui
 
 export async function excluir(db, nome, id) {
   const def = definicao(nome);
+  if (nome === 'produtos') exigirNaoReferencia(await db.get('SELECT codigo, nome FROM produtos WHERE id = ?', id), 'excluído');
   try {
     await transacao(db, async () => {
       // O histórico só do próprio registro (agência, segmento e situação do gerente/GRD) sai junto; vínculos com

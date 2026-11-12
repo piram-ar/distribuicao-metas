@@ -26,7 +26,7 @@ test('toda sugestão gerada fecha exatamente na meta da Matriz, distribuída por
   const db = await novoBanco();
   for (const f of await db.all('SELECT id FROM filiais')) {
     const r = await mesa.resumoFilial(db, ANO, f.id);
-    assert.equal(r.pares.length, 12);
+    assert.equal(r.pares.length, 15); // 3 segmentos × 5 produtos (4 + associados)
     for (const p of r.pares) {
       assert.equal(p.erro, null);
       assert.equal(p.delta, 0, `${p.segmento_nome} · ${p.produto_nome}`);

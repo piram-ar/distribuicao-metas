@@ -55,7 +55,7 @@ test('ciclo simulado: grupo novo em julho repactuado a partir de julho, com jan�
   assert.equal((await mesa.fluxoDaFilial(db, ANO, await id(db, 'filiais', 'codigo_filial', '0101'))).status, 'VALIDADA');
   // As repactuações aparecem no Power BI (uma por produto do segmento).
   const repactuacoes = await exportar(db, 'repactuacoes', { ano: ANO });
-  assert.equal(repactuacoes.linhas.length, 4);
+  assert.equal(repactuacoes.linhas.length, 5);
 });
 
 test('ciclo simulado: troca de gerente em abril não repactua; a meta de cada mês vai para o gerente vigente', async () => {

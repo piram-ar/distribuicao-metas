@@ -49,7 +49,16 @@ export async function telaParametros(raiz, ctx) {
             <div><span>Tamanho do grupo</span><strong id="pr-pt">${pct(ciclo.peso_tamanho_carteira_bp)}%</strong></div>
           </div>
         </div>
-        <p class="ajuda">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho. H = participação do grupo de carteira no realizado do produto; P = participação em associados ativos e volume atual (descontada a inadimplência), somando as carteiras do grupo. Os pesos somam sempre 100%.</p>
+        <div class="pesos pesos-sub">
+          <label class="campo">Tamanho do grupo: peso dos associados (%)
+            <input name="peso_associados" type="range" min="0" max="100" step="5" value="${(ciclo.peso_associados_bp ?? 5000) / 100}">
+          </label>
+          <div class="pesos-valores">
+            <div><span>Associados</span><strong id="pr-pa">${pct(ciclo.peso_associados_bp ?? 5000)}%</strong></div>
+            <div><span>Saldo do produto</span><strong id="pr-ps">${pct(10000 - (ciclo.peso_associados_bp ?? 5000))}%</strong></div>
+          </div>
+        </div>
+        <p class="ajuda">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho. H = participação do grupo de carteira no realizado do produto. P = participação no saldo do produto × peso_saldo + participação em associados (produto 1) × peso_associados, descontada a inadimplência do grupo (produto 15 ÷ produto 22), somando as carteiras do grupo na posição importada. Produto sem posição usa só os associados. Cada par de pesos soma 100%.</p>
         <label class="campo">Janela de histórico
           <select name="meses_historico">${[12, 15, 18, 21, 24].map((n) => `<option value="${n}"${n === ciclo.meses_historico ? ' selected' : ''}>${n} meses</option>`).join('')}</select>
         </label>
@@ -77,6 +86,11 @@ export async function telaParametros(raiz, ctx) {
     corpo.querySelector('#pr-ph').textContent = `${faixa.value}%`;
     corpo.querySelector('#pr-pt').textContent = `${100 - Number(faixa.value)}%`;
   });
+  const faixaAssociados = form.elements.peso_associados;
+  faixaAssociados.addEventListener('input', () => {
+    corpo.querySelector('#pr-pa').textContent = `${faixaAssociados.value}%`;
+    corpo.querySelector('#pr-ps').textContent = `${100 - Number(faixaAssociados.value)}%`;
+  });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -84,6 +98,7 @@ export async function telaParametros(raiz, ctx) {
       await put(`/api/ciclos/${ciclo.ano}`, {
         percentual_max_variacao_gn: form.elements.percentual_max_variacao_gn.value,
         peso_historico: faixa.value,
+        peso_associados: faixaAssociados.value,
         meses_historico: Number(form.elements.meses_historico.value),
         curva_sazonalidade: form.elements.curva_sazonalidade.value,
       });

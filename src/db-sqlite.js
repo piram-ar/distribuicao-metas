@@ -5,13 +5,15 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PAPEIS } from './entidades.js';
+import { CODIGOS_REFERENCIA, PRODUTOS_REFERENCIA } from '../shared/produtos-referencia.js';
 
 // Versão do esquema gravada em PRAGMA user_version. 2 = v1.2.0 (distribuição por grupo de carteira,
 // GRD, histórico de vínculos e fluxo de validação); 3 = v1.6.0 (carteira principal do grupo e histórico de
 // agência, segmento e situação do gerente e da situação do GRD); 4 = v1.7.0 (assistentes e promotores de
 // negócios como responsáveis do grupo, e produto que aceita números negativos); 5 = v1.8.0 (repactuação da
-// distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada).
-export const VERSAO_ESQUEMA = 6;
+// distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada); 7 = v2.0.0 (posição da carteira
+// por produto, produto extra, peso associados × saldo; carteira sem associados e potencial).
+export const VERSAO_ESQUEMA = 7;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -116,9 +118,7 @@ CREATE TABLE IF NOT EXISTS carteiras (
   filial_id                     INTEGER NOT NULL REFERENCES filiais(id) ON DELETE RESTRICT,
   segmento_id                   INTEGER NOT NULL REFERENCES segmentos(id) ON DELETE RESTRICT,
   grupo_carteira_id             INTEGER REFERENCES grupos_carteira(id) ON DELETE RESTRICT,
-  qtd_associados_ativos         INTEGER NOT NULL DEFAULT 0 CHECK (qtd_associados_ativos >= 0),
-  potencial_financeiro_estimado INTEGER NOT NULL DEFAULT 0,
-  status                        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
+  status                       TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
 CREATE INDEX IF NOT EXISTS ix_carteiras_filial ON carteiras(filial_id);
 CREATE INDEX IF NOT EXISTS ix_carteiras_grupo ON carteiras(grupo_carteira_id);
@@ -224,7 +224,8 @@ CREATE TABLE IF NOT EXISTS produtos (
   natureza_meta   TEXT NOT NULL CHECK (natureza_meta IN ('FLUXO_PRODUCAO', 'ESTOQUE_SALDO')),
   unidade_medida  TEXT NOT NULL CHECK (unidade_medida IN ('MONETARIO', 'QUANTIDADE', 'PERCENTUAL')),
   status          TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
-  aceita_negativo INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))
+  aceita_negativo INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1)),
+  extra           INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS ciclos (
@@ -235,6 +236,7 @@ CREATE TABLE IF NOT EXISTS ciclos (
   peso_tamanho_carteira_bp      INTEGER NOT NULL DEFAULT 4000 CHECK (peso_tamanho_carteira_bp BETWEEN 0 AND 10000),
   curva_sazonalidade            TEXT NOT NULL DEFAULT 'HISTORICA' CHECK (curva_sazonalidade IN ('HISTORICA', 'LINEAR')),
   meses_historico               INTEGER NOT NULL DEFAULT 24 CHECK (meses_historico BETWEEN 12 AND 24),
+  peso_associados_bp            INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000),
   atualizado_em                 TEXT,
   CHECK (peso_historico_bp + peso_tamanho_carteira_bp = 10000)
 );
@@ -266,17 +268,17 @@ CREATE INDEX IF NOT EXISTS ix_hist_filial_produto ON historico_movimentacao(fili
 CREATE INDEX IF NOT EXISTS ix_hist_carteira_produto ON historico_movimentacao(carteira_id, produto_id, ano_mes);
 CREATE INDEX IF NOT EXISTS ix_hist_produto_mes ON historico_movimentacao(produto_id, ano_mes);
 
+-- Posição (saldo) de cada carteira por produto (v2.0). A sugestão usa, para cada produto, a data-base mais recente.
 CREATE TABLE IF NOT EXISTS posicao_carteira (
-  id                    INTEGER PRIMARY KEY,
-  data_base             TEXT NOT NULL,
-  carteira_id           INTEGER NOT NULL REFERENCES carteiras(id) ON DELETE RESTRICT,
-  segmento_id           INTEGER NOT NULL REFERENCES segmentos(id) ON DELETE RESTRICT,
-  qtd_associados        INTEGER NOT NULL CHECK (qtd_associados >= 0),
-  volume_carteira_atual INTEGER NOT NULL,
-  indice_inadimplencia  REAL CHECK (indice_inadimplencia IS NULL OR indice_inadimplencia BETWEEN 0 AND 1),
-  UNIQUE (data_base, carteira_id)
+  id          INTEGER PRIMARY KEY,
+  data_base   TEXT NOT NULL,
+  carteira_id INTEGER NOT NULL REFERENCES carteiras(id) ON DELETE RESTRICT,
+  produto_id  INTEGER NOT NULL REFERENCES produtos(id) ON DELETE RESTRICT,
+  saldo       INTEGER NOT NULL,
+  UNIQUE (data_base, carteira_id, produto_id)
 );
-CREATE INDEX IF NOT EXISTS ix_posicao_carteira ON posicao_carteira(carteira_id, data_base);
+CREATE INDEX IF NOT EXISTS ix_posicao_produto ON posicao_carteira(produto_id, data_base);
+CREATE INDEX IF NOT EXISTS ix_posicao_carteira ON posicao_carteira(carteira_id);
 
 CREATE TABLE IF NOT EXISTS distribuicoes (
   id                INTEGER PRIMARY KEY,
@@ -321,7 +323,10 @@ CREATE TABLE IF NOT EXISTS distribuicao_itens (
   share_historico     REAL NOT NULL,
   share_tamanho       REAL NOT NULL,
   share_final         REAL NOT NULL,
-  realizado_12m       INTEGER NOT NULL DEFAULT 0,
+  share_saldo         REAL,
+  share_associados    REAL,
+  inadimplencia       REAL,
+  realizado_12m      INTEGER NOT NULL DEFAULT 0,
   meta_sugerida_anual INTEGER NOT NULL,
   UNIQUE (distribuicao_id, grupo_carteira_id)
 );
@@ -436,6 +441,11 @@ const COLUNAS_NOVAS = [
   ['distribuicoes', 'mes_inicio', 'INTEGER NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)'],
   ['distribuicoes', 'versao', 'INTEGER NOT NULL DEFAULT 1'],
   ['filiais', 'segmentada', 'INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))'],
+  ['produtos', 'extra', 'INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))'],
+  ['ciclos', 'peso_associados_bp', 'INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
+  ['distribuicao_itens', 'share_saldo', 'REAL'],
+  ['distribuicao_itens', 'share_associados', 'REAL'],
+  ['distribuicao_itens', 'inadimplencia', 'REAL'],
   ['import_logs', 'usuario', 'TEXT'],
   ['usuarios', 'senha_hash', 'TEXT'],
   ['usuarios', 'senha_temporaria', 'INTEGER NOT NULL DEFAULT 0'],
@@ -464,6 +474,35 @@ export const HISTORICO_INICIAL_V16 = [
     SELECT r.id, r.status, ?, ?, 'migração 1.6' FROM grds r
     WHERE NOT EXISTS (SELECT 1 FROM vinculos_grd_situacao v WHERE v.grd_id = r.id)`,
 ];
+
+// v2.0: produtos de referência (1, 15, 22). Consulta dos que já existem (com metas/distribuições gravadas) e plano
+// do que fazer: criar os que faltam e marcar 15 e 22 como extras, exceto se já tiverem meta ou distribuição
+// (conflito: fica para o administrador corrigir). O mesmo plano roda no MySQL (src/db-mysql.js).
+export const CONSULTA_PRODUTOS_REFERENCIA = `SELECT p.codigo, p.extra,
+    (SELECT COUNT(*) FROM metas_matriz m WHERE m.produto_id = p.id) + (SELECT COUNT(*) FROM distribuicoes d WHERE d.produto_id = p.id) AS usos
+  FROM produtos p WHERE p.codigo IN (${CODIGOS_REFERENCIA.map(() => '?').join(', ')})`;
+
+export function planoProdutosReferencia(existentes) {
+  const porCodigo = new Map(existentes.map((p) => [String(p.codigo), p]));
+  const comandos = [];
+  const criados = [];
+  const conflitos = [];
+  for (const p of PRODUTOS_REFERENCIA) {
+    const atual = porCodigo.get(p.codigo);
+    if (!atual) {
+      comandos.push(['INSERT INTO produtos (codigo, nome, familia_produto, natureza_meta, unidade_medida, extra) VALUES (?, ?, ?, ?, ?, ?)',
+        [p.codigo, p.nome, p.familia_produto, p.natureza_meta, p.unidade_medida, p.extra]]);
+      criados.push(p.codigo);
+    } else if (p.extra && Number(atual.extra) !== 1) {
+      if (Number(atual.usos) > 0) conflitos.push(p.codigo);
+      else comandos.push(['UPDATE produtos SET extra = 1 WHERE codigo = ?', [p.codigo]]);
+    }
+  }
+  return { comandos, criados, conflitos };
+}
+
+export const avisoConflitoReferencia = (conflitos) => `Migração 2.0: produto(s) ${conflitos.join(', ')} já têm metas ou distribuições `
+  + 'e não foram marcados como extras. Confira o cadastro: os códigos 15 e 22 são reservados para o saldo inadimplente e o saldo de crédito total.';
 
 const existeTabela = (db, nome) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(nome));
 const existeColuna = (db, tabela, coluna) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tabela}') WHERE name = ?`).get(coluna));
@@ -501,10 +540,8 @@ function migrarParaV2(db) {
           GROUP BY c.gerente_id ORDER BY COUNT(*) DESC, c.gerente_id LIMIT 1),
         g.status
       FROM grupos_carteira_v1 g`);
-    db.exec(`INSERT INTO carteiras (id, codigo_carteira, nome, filial_id, segmento_id, grupo_carteira_id,
-        qtd_associados_ativos, potencial_financeiro_estimado, status)
-      SELECT c.id, c.codigo_carteira, c.nome, g.filial_id, c.segmento_id, c.grupo_carteira_id,
-        c.qtd_associados_ativos, c.potencial_financeiro_estimado, c.status
+    db.exec(`INSERT INTO carteiras (id, codigo_carteira, nome, filial_id, segmento_id, grupo_carteira_id, status)
+      SELECT c.id, c.codigo_carteira, c.nome, g.filial_id, c.segmento_id, c.grupo_carteira_id, c.status
       FROM carteiras_v1 c JOIN grupos_carteira_v1 g ON g.id = c.grupo_carteira_id`);
     const divergentes = db.prepare(`SELECT COUNT(*) AS n FROM carteiras_v1 c JOIN grupos_carteira g ON g.id = c.grupo_carteira_id
       WHERE g.gerente_id IS NOT c.gerente_id`).get().n;
@@ -649,12 +686,52 @@ class BancoSqlite {
   async fechar() { this.#con.close(); }
 }
 
+// Apaga a posicao_carteira do formato anterior à v2.0 (com volume_carteira_atual). Devolve quantas linhas havia
+// (null se não havia tabela antiga).
+function descartarPosicaoAntiga(con) {
+  if (!existeTabela(con, 'posicao_carteira') || !existeColuna(con, 'posicao_carteira', 'volume_carteira_atual')) return null;
+  const { n } = con.prepare('SELECT COUNT(*) AS n FROM posicao_carteira').get();
+  con.exec('DROP TABLE posicao_carteira');
+  return n;
+}
+
+// v1.9 → v2.0: a carteira deixa de ter associados e potencial (o tamanho vem da posição por produto) e entram os
+// produtos de referência 1, 15 e 22. Registra na auditoria o que foi descartado, criado e o que ficou em conflito.
+function migrarParaV7(con, posicoesDescartadas, bancoExistente) {
+  con.exec('BEGIN');
+  try {
+    for (const coluna of ['qtd_associados_ativos', 'potencial_financeiro_estimado']) {
+      if (existeColuna(con, 'carteiras', coluna)) con.exec(`ALTER TABLE carteiras DROP COLUMN ${coluna}`);
+    }
+    const plano = planoProdutosReferencia(con.prepare(CONSULTA_PRODUTOS_REFERENCIA).all(...CODIGOS_REFERENCIA));
+    for (const [sql, params] of plano.comandos) con.prepare(sql).run(...params);
+    if (plano.conflitos.length) console.warn(avisoConflitoReferencia(plano.conflitos));
+    if (bancoExistente) {
+      con.prepare("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)").run(new Date().toISOString(), JSON.stringify({
+        versao: '2.0.0',
+        nota: 'Posição da carteira passa a ser por produto: posições anteriores descartadas (importe a posição nova). Carteira sem associados e potencial.',
+        posicoes_descartadas: posicoesDescartadas ?? 0,
+        produtos_criados: plano.criados,
+        produtos_nao_marcados_extra: plano.conflitos,
+      }));
+    }
+    con.exec('COMMIT');
+  } catch (erro) {
+    con.exec('ROLLBACK');
+    throw erro;
+  }
+}
+
 export function abrirSqlite(arquivo) {
   if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const con = new DatabaseSync(arquivo);
   // Espera o outro processo (ex.: metas-admin com o serviço no ar) em vez de falhar com "database is locked".
   con.exec('PRAGMA busy_timeout = 5000');
   const versao = con.prepare('PRAGMA user_version').get().user_version;
+  // v2.0: a posição passou a ser por produto, sem correspondência com a antiga (associados, volume e índice por
+  // carteira). As posições antigas são descartadas antes de qualquer CREATE (o SCHEMA cria a tabela nova).
+  const posicoesDescartadas = descartarPosicaoAntiga(con);
+  const bancoExistente = existeTabela(con, 'carteiras');
   if (versao < VERSAO_ESQUEMA && existeTabela(con, 'carteiras') && existeColuna(con, 'carteiras', 'gerente_id')) {
     migrarColunas(con);
     migrarParaV2(con);
@@ -669,6 +746,7 @@ export function abrirSqlite(arquivo) {
     const ts = new Date().toISOString();
     for (const sql of HISTORICO_INICIAL_V16) con.prepare(sql).run(INICIO_DESCONHECIDO, ts);
   }
+  if (con.prepare('PRAGMA user_version').get().user_version < 7) migrarParaV7(con, posicoesDescartadas, bancoExistente);
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }

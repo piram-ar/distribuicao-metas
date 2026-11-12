@@ -7,6 +7,7 @@ import path from 'node:path';
 import { ErroNegocio } from './erros.js';
 import { abrirSqlite } from './db-sqlite.js';
 import { ESQUEMA_MYSQL } from './db-mysql.js';
+import { CODIGOS_REFERENCIA } from '../shared/produtos-referencia.js';
 
 const LOTE = 500;
 // Sessões abertas não são levadas: no novo servidor todos entram de novo.
@@ -27,6 +28,8 @@ export async function copiarSqliteParaMysql(arquivoSqlite, mysql, { log = consol
   try {
     const contagem = {};
     await mysql.transacao(async () => {
+      // Os produtos de referência (1, 15, 22) que a criação do esquema pôs no MySQL vazio saem: vêm da origem com os ids dela.
+      await mysql.run(`DELETE FROM produtos WHERE codigo IN (${CODIGOS_REFERENCIA.map(() => '?').join(', ')})`, ...CODIGOS_REFERENCIA);
       for (const [tabela] of ESQUEMA_MYSQL.filter(([t]) => !IGNORAR.has(t))) {
         // Só as colunas comuns aos dois bancos. As colunas geradas do MySQL ficam de fora; as com padrão por expressão
         // (DEFAULT ('[]'), marcadas DEFAULT_GENERATED) entram.

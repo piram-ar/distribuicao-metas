@@ -102,6 +102,9 @@ sazonalidade) são floats que só definem proporções — as somas fecham sempr
 Produtos medidos em quantidade só aceitam unidades inteiras. Valores negativos: produtos de Estoque/Saldo sempre
 aceitam; de Fluxo/Produção, só com **Aceita números negativos** marcado no cadastro do produto (ex.: captação
 líquida). A regra vale na importação de metas e na Mesa.
+**Produto extra** (caixa no cadastro; na importação, SIM/NAO): não recebe meta nem aparece na Mesa, só entra na
+posição da carteira (ex.: 15 Saldo Inadimplência e 22 Saldo Crédito Total). Os produtos 1, 15 e 22 são usados pelo
+cálculo da sugestão pelo código: a aplicação os cria se faltarem e não deixa mudar o código, inativar nem excluir.
 
 **Mesmo motor nos dois lados:** a Mesa importa `shared/engine.js` no navegador para validar em tempo real; o
 servidor revalida com o mesmo código ao salvar, enviar e validar.
@@ -113,16 +116,22 @@ Para cada meta $M_{anual}$ de um par Agência + Segmento + Produto, entre os gru
 
 - $H_g$: participação do grupo no realizado do produto na janela de histórico (12–24 meses antes do ciclo),
   somando as carteiras que compõem o grupo **hoje**.
-- $P_g$: participação na posição atual — média entre associados ativos e volume das carteiras do grupo,
-  descontada a inadimplência média ponderada pelo volume. Usa a data-base mais recente de cada carteira (ou o
-  cadastro, se não houver posição).
-- $S_g = H_g \cdot peso_{hist} + P_g \cdot peso_{tam}$, normalizado. Sem histórico (ou sem posição), o peso
+- $P_g$ (tamanho, desde a v2.0): soma das carteiras do grupo na **posição por produto**, usando para cada produto
+  a data-base mais recente importada dele:
+  $P_g = (part\_saldo_g \cdot peso_{saldo} + part\_associados_g \cdot peso_{assoc}) \cdot (1 - inad_g)$,
+  normalizado. $part\_saldo_g$ é a participação no saldo do próprio produto; $part\_associados_g$, no saldo do
+  produto **1 (Associados)**; $inad_g$ = saldo do produto **15 (Saldo Inadimplência)** ÷ saldo do produto **22 (Saldo
+  Crédito Total)** do grupo, limitado a 0–100%. Saldos negativos contam como zero. O peso associados × saldo é um
+  parâmetro do ciclo (padrão 50/50).
+- Produto sem posição (ex.: produto de fluxo) usa só os associados; carteira sem posição do produto entra com saldo
+  zero, mas continua contando pelos associados. Sem o 15 ou o 22, a inadimplência não é considerada.
+- $S_g = H_g \cdot peso_{hist} + P_g \cdot peso_{tam}$, normalizado. Sem histórico (ou sem tamanho), o peso
   daquele componente passa para o outro.
 - Mensalização por $W_m$: média do realizado do produto na agência em cada mês do ano (ou 1/12 em modo linear).
 - Para produtos de **estoque/saldo**, o histórico e as metas mensais representam a variação líquida do mês.
 - Carteiras sem grupo não recebem meta (a Mesa avisa quais são).
 
-A "Memória de cálculo" na Mesa mostra $H_g$, $P_g$, $S_g$, $W_m$, as carteiras de cada grupo e as observações da geração.
+A "Memória de cálculo" na Mesa mostra $H_g$, as participações em saldo e em associados, a inadimplência, $P_g$, $S_g$, $W_m$, as carteiras de cada grupo e as observações da geração.
 
 ## Regras de governança
 
@@ -168,8 +177,8 @@ analisar o desempenho do grupo independente dos responsáveis e a trajetória de
 
 Layouts (modelos CSV disponíveis na tela): metas (`ano_ciclo, codigo_filial, codigo_segmento, codigo_produto,
 valor_meta_anual`), histórico (`ano_mes, codigo_filial, codigo_carteira, codigo_produto, valor_realizado,
-quantidade_realizada`) e posição (`data_base, codigo_carteira, codigo_segmento, qtd_associados,
-volume_carteira_atual, indice_inadimplencia`). O realizado é importado por carteira e somado no grupo. CSV com
+quantidade_realizada`) e posição (`data_base, codigo_carteira, codigo_produto, saldo`: um arquivo por produto e
+ciclo, incluindo os produtos 1, 15 e 22). O realizado é importado por carteira e somado no grupo. CSV com
 `;`, `,` ou tab, em UTF-8 ou Windows-1252; números em `1.234,56` ou `1234.56`. XLSX é lido no navegador com
 SheetJS, embutido em `public/vendor/` (não requer internet).
 
@@ -197,8 +206,9 @@ da carga real.
 
 2 agências sob o mesmo GRD (e um segundo GRD sem agências), 3 segmentos (PF Varejo, PJ Micro, Agronegócio),
 5 gerentes, 2 assistentes, 2 promotores, 8 grupos, 15 carteiras (uma ainda sem grupo), 4 produtos (Crédito Pessoal, RDC — estoque, Seguro de
-Vida — quantidade, Consórcio Auto), 24 meses de histórico (out/2024–set/2026), posição em 30/09/2026 e metas da
-Matriz do ciclo 2027. Também traz o **ciclo 2026 em andamento** (simulado), validado em janeiro e com movimentos no
+Vida — quantidade, Consórcio Auto) mais os de referência (1 Associados, com meta; 15 Saldo Inadimplência e 22 Saldo
+Crédito Total, extras), 24 meses de histórico (out/2024–set/2026), posição por produto em 30/09/2026 (associados,
+inadimplência, crédito total e RDC; os produtos de fluxo ficam sem posição) e metas da Matriz do ciclo 2027. Também traz o **ciclo 2026 em andamento** (simulado), validado em janeiro e com movimentos no
 meio do ano na agência 0102: em 01/04 a gerente Fernanda Lima é contratada e assume o grupo Empresas Vale Norte
 (sem repactuar: a meta segue o grupo); em 01/07 nasce o grupo Varejo Vale Digital com a carteira C0102-02, e o
 segmento PF Varejo é repactuado a partir de julho, o que devolve a agência 0102 para o rascunho. O botão

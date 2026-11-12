@@ -3,14 +3,19 @@
 // O driver mysql2 só é carregado quando DB_CLIENT=mysql (desenvolvimento e testes usam SQLite).
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO } from './db-sqlite.js';
+import {
+  HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO, CONSULTA_PRODUTOS_REFERENCIA, planoProdutosReferencia, avisoConflitoReferencia,
+} from './db-sqlite.js';
+import { CODIGOS_REFERENCIA } from '../shared/produtos-referencia.js';
 import { PAPEIS } from './entidades.js';
 
 // Versão do esquema MySQL (independente do user_version do SQLite). 1 = esquema da v1.4.0;
 // 2 = v1.6.0 (carteira principal do grupo; histórico de agência, segmento e situação do gerente e situação do GRD);
 // 3 = v1.7.0 (assistentes e promotores de negócios como responsáveis do grupo; produto que aceita negativos);
-// 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada).
-export const VERSAO_ESQUEMA_MYSQL = 5;
+// 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada);
+// 6 = v2.0.0 (posição da carteira por produto, produto extra, peso associados × saldo; carteira sem associados e
+// potencial).
+export const VERSAO_ESQUEMA_MYSQL = 6;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -25,6 +30,15 @@ const ACEITA_NEGATIVO = 'aceita_negativo TINYINT NOT NULL DEFAULT 0 CHECK (aceit
 const SEGMENTADA = 'segmentada TINYINT NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))';
 // Colunas da repactuação (v1.8) em distribuicoes: no CREATE e no passo 4 de prepararEsquema.
 const REPACTUACAO_V18 = ['mes_inicio INT NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)', 'versao INT NOT NULL DEFAULT 1'];
+// Colunas da v2.0: no CREATE e no passo 6 de prepararEsquema ([tabela, definição]).
+const COLUNAS_V20 = [
+  ['produtos', 'extra TINYINT NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))'],
+  ['ciclos', 'peso_associados_bp INT NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
+  ['distribuicao_itens', 'share_saldo DOUBLE'],
+  ['distribuicao_itens', 'share_associados DOUBLE'],
+  ['distribuicao_itens', 'inadimplencia DOUBLE'],
+];
+const colunasV20 = (tabela) => COLUNAS_V20.filter(([t]) => t === tabela).map(([, d]) => `${d},`).join('\n  ');
 
 const vinculo = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -156,8 +170,6 @@ export const ESQUEMA_MYSQL = [
   filial_id INT NOT NULL,
   segmento_id INT NOT NULL,
   grupo_carteira_id INT,
-  qtd_associados_ativos INT NOT NULL DEFAULT 0 CHECK (qtd_associados_ativos >= 0),
-  potencial_financeiro_estimado BIGINT NOT NULL DEFAULT 0,
   ${STATUS},
   UNIQUE KEY codigo_carteira (codigo_carteira),
   KEY ix_carteiras_filial (filial_id),
@@ -189,6 +201,7 @@ export const ESQUEMA_MYSQL = [
   unidade_medida VARCHAR(20) NOT NULL CHECK (unidade_medida IN ('MONETARIO', 'QUANTIDADE', 'PERCENTUAL')),
   ${STATUS},
   ${ACEITA_NEGATIVO},
+  ${colunasV20('produtos')}
   UNIQUE KEY codigo (codigo)
 ) ${TABELA}`],
   ['ciclos', `CREATE TABLE IF NOT EXISTS ciclos (
@@ -199,6 +212,7 @@ export const ESQUEMA_MYSQL = [
   peso_tamanho_carteira_bp INT NOT NULL DEFAULT 4000 CHECK (peso_tamanho_carteira_bp BETWEEN 0 AND 10000),
   curva_sazonalidade VARCHAR(10) NOT NULL DEFAULT 'HISTORICA' CHECK (curva_sazonalidade IN ('HISTORICA', 'LINEAR')),
   meses_historico INT NOT NULL DEFAULT 24 CHECK (meses_historico BETWEEN 12 AND 24),
+  ${colunasV20('ciclos')}
   atualizado_em VARCHAR(30),
   CHECK (peso_historico_bp + peso_tamanho_carteira_bp = 10000),
   UNIQUE KEY ano (ano)
@@ -238,14 +252,13 @@ export const ESQUEMA_MYSQL = [
   id INT AUTO_INCREMENT PRIMARY KEY,
   data_base VARCHAR(10) NOT NULL,
   carteira_id INT NOT NULL,
-  segmento_id INT NOT NULL,
-  qtd_associados INT NOT NULL CHECK (qtd_associados >= 0),
-  volume_carteira_atual BIGINT NOT NULL,
-  indice_inadimplencia DOUBLE CHECK (indice_inadimplencia IS NULL OR indice_inadimplencia BETWEEN 0 AND 1),
-  UNIQUE KEY data_base__carteira_id (data_base, carteira_id),
-  KEY ix_posicao_carteira (carteira_id, data_base),
+  produto_id INT NOT NULL,
+  saldo BIGINT NOT NULL,
+  UNIQUE KEY data_base__carteira_id__produto_id (data_base, carteira_id, produto_id),
+  KEY ix_posicao_produto (produto_id, data_base),
+  KEY ix_posicao_carteira (carteira_id),
   FOREIGN KEY (carteira_id) REFERENCES carteiras(id),
-  FOREIGN KEY (segmento_id) REFERENCES segmentos(id)
+  FOREIGN KEY (produto_id) REFERENCES produtos(id)
 ) ${TABELA}`],
   ['distribuicoes', `CREATE TABLE IF NOT EXISTS distribuicoes (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -276,6 +289,7 @@ export const ESQUEMA_MYSQL = [
   share_historico DOUBLE NOT NULL,
   share_tamanho DOUBLE NOT NULL,
   share_final DOUBLE NOT NULL,
+  ${colunasV20('distribuicao_itens')}
   realizado_12m BIGINT NOT NULL DEFAULT 0,
   meta_sugerida_anual BIGINT NOT NULL,
   UNIQUE KEY distribuicao_id__grupo_carteira_id (distribuicao_id, grupo_carteira_id),
@@ -511,6 +525,13 @@ async function prepararEsquema(pool, log) {
         throw new Error(`O banco está na versão de esquema ${registro.versao}, mais nova que a desta aplicação (${VERSAO_ESQUEMA_MYSQL}). Atualize a aplicação.`);
       }
       if (!registro || registro.versao < VERSAO_ESQUEMA_MYSQL) {
+        // Versão 6 (v2.0), antes de tudo: a posição passou a ser por produto, sem correspondência com a antiga
+        // (associados, volume e índice por carteira). A tabela antiga é descartada e recriada no formato novo abaixo.
+        let posicoesDescartadas = null;
+        if (await existe(con, 'columns', "table_name = 'posicao_carteira' AND column_name = 'volume_carteira_atual'")) {
+          [[{ n: posicoesDescartadas }]] = await con.query('SELECT COUNT(*) AS n FROM posicao_carteira');
+          await con.query('DROP TABLE posicao_carteira');
+        }
         // Versão 1: criação inicial (CREATE TABLE IF NOT EXISTS: num banco existente não muda nada).
         for (const [, ddl] of ESQUEMA_MYSQL) await con.query(ddl);
         // Versão 2 (v1.6): tabelas de histórico do gerente e do GRD (criadas acima), com o histórico inicial de
@@ -547,6 +568,37 @@ async function prepararEsquema(pool, log) {
         // Versão 5 (v1.9): agência segmentada.
         if (!(await existe(con, 'columns', "table_name = 'filiais' AND column_name = 'segmentada'"))) {
           await con.query(`ALTER TABLE filiais ADD COLUMN ${SEGMENTADA}`);
+        }
+        // Versão 6 (v2.0): carteira sem associados e potencial (o tamanho vem da posição por produto), colunas
+        // novas e os produtos de referência 1, 15 e 22. Passos idempotentes.
+        for (const coluna of ['qtd_associados_ativos', 'potencial_financeiro_estimado']) {
+          if (await existe(con, 'columns', `table_name = 'carteiras' AND column_name = '${coluna}'`)) {
+            // A CHECK da coluna sai antes (por garantia: conforme a versão, o MySQL recusa remover coluna com CHECK).
+            const [checks] = await con.query(`SELECT cc.constraint_name AS nome FROM information_schema.check_constraints cc
+              JOIN information_schema.table_constraints tc ON tc.constraint_schema = cc.constraint_schema AND tc.constraint_name = cc.constraint_name
+              WHERE tc.table_schema = DATABASE() AND tc.table_name = 'carteiras' AND cc.check_clause LIKE ?`, [`%${coluna}%`]);
+            for (const { nome } of checks) await con.query(`ALTER TABLE carteiras DROP CHECK \`${nome}\``);
+            await con.query(`ALTER TABLE carteiras DROP COLUMN ${coluna}`);
+          }
+        }
+        for (const [tabela, definicao] of COLUNAS_V20) {
+          const nome = definicao.split(' ')[0];
+          if (!(await existe(con, 'columns', `table_name = '${tabela}' AND column_name = '${nome}'`))) {
+            await con.query(`ALTER TABLE ${tabela} ADD COLUMN ${definicao}`);
+          }
+        }
+        const [existentes] = await con.query(CONSULTA_PRODUTOS_REFERENCIA, CODIGOS_REFERENCIA);
+        const plano = planoProdutosReferencia(existentes);
+        for (const [sql, params] of plano.comandos) await con.query(sql, params);
+        if (plano.conflitos.length) log(avisoConflitoReferencia(plano.conflitos));
+        if (registro) {
+          await con.query("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)", [agora, JSON.stringify({
+            versao: '2.0.0',
+            nota: 'Posição da carteira passa a ser por produto: posições anteriores descartadas (importe a posição nova). Carteira sem associados e potencial.',
+            posicoes_descartadas: posicoesDescartadas ?? 0,
+            produtos_criados: plano.criados,
+            produtos_nao_marcados_extra: plano.conflitos,
+          })]);
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,

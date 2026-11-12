@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  largestRemainder, calcularShares, calcularSazonalidade, sugerirDistribuicao,
+  largestRemainder, calcularShares, calcularSazonalidade, sugerirDistribuicao, indiceInadimplencia,
   limitesAlcada, violaLimite, redistribuir, ajustarMeses, soma,
 } from '../shared/engine.js';
 import { parseCentavos, formatarCentavos } from '../shared/numeros.js';
@@ -23,8 +23,8 @@ test('largestRemainder respeita o passo de quantidade inteira', () => {
 
 test('shares ponderados somam 1 e caem para o tamanho sem histórico', () => {
   const carteiras = [
-    { historico: 300, associados: 10, volume: 100 },
-    { historico: 100, associados: 30, volume: 300 },
+    { historico: 300, associados: 10, saldo: 100 },
+    { historico: 100, associados: 30, saldo: 300 },
   ];
   const { shares } = calcularShares(carteiras, 0.6, 0.4);
   assert.ok(Math.abs(soma(shares.map((s) => s.S)) - 1) < 1e-12);
@@ -33,6 +33,49 @@ test('shares ponderados somam 1 e caem para o tamanho sem histórico', () => {
   const semHist = calcularShares(carteiras.map((c) => ({ ...c, historico: 0 })), 0.6, 0.4);
   assert.equal(semHist.semHistorico, true);
   assert.ok(Math.abs(semHist.shares[1].S - 0.75) < 1e-12);
+});
+
+test('tamanho por produto: peso associados × saldo, inadimplência e negativos como zero', () => {
+  const perto = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} ≠ ${b}`);
+  const grupos = [
+    { historico: 0, saldo: 300, associados: 10, inadimplencia: 0 },
+    { historico: 0, saldo: 100, associados: 30, inadimplencia: 0 },
+  ];
+  // Só tamanho (sem histórico): 100% associados, 100% saldo e 50/50.
+  perto(calcularShares(grupos, 0.6, 0.4, 1).shares[0].S, 0.25);
+  perto(calcularShares(grupos, 0.6, 0.4, 0).shares[0].S, 0.75);
+  const meio = calcularShares(grupos, 0.6, 0.4, 0.5);
+  perto(meio.shares[0].S, 0.5);
+  perto(meio.shares[0].PS, 0.75);
+  perto(meio.shares[0].PA, 0.25);
+
+  // Inadimplência desconta o tamanho antes de normalizar.
+  const inad = calcularShares([{ ...grupos[0], inadimplencia: 0.5 }, grupos[1]], 0, 1, 0);
+  perto(inad.shares[0].S, (0.75 * 0.5) / (0.75 * 0.5 + 0.25));
+
+  // Sem saldo (produto de fluxo): só associados, qualquer que seja o peso.
+  const fluxo = calcularShares(grupos.map((g) => ({ ...g, saldo: 0 })), 0, 1, 0.2);
+  assert.equal(fluxo.semSaldo, true);
+  perto(fluxo.shares[1].S, 0.75);
+  perto(fluxo.pesosEfetivos.associados, 1);
+
+  // Negativos contam como zero.
+  const neg = calcularShares([{ ...grupos[0], saldo: -500 }, grupos[1]], 0, 1, 0);
+  perto(neg.shares[0].S, 0);
+  perto(neg.shares[1].S, 1);
+
+  // Sem histórico nem tamanho: divisão igual.
+  const nada = calcularShares([{ historico: 0, saldo: 0, associados: 0 }, { historico: 0, saldo: 0, associados: 0 }], 0.6, 0.4, 0.5);
+  assert.equal(nada.semPosicao, true);
+  perto(nada.shares[0].S, 0.5);
+});
+
+test('índice de inadimplência = inadimplente ÷ crédito, limitado a [0, 1]', () => {
+  assert.equal(indiceInadimplencia(50, 1000), 0.05);
+  assert.equal(indiceInadimplencia(50, 0), 0);
+  assert.equal(indiceInadimplencia(50, -10), 0);
+  assert.equal(indiceInadimplencia(-5, 100), 0);
+  assert.equal(indiceInadimplencia(300, 100), 1);
 });
 
 test('sugestão fecha anual e mensal em centavos', () => {

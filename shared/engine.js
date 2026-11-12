@@ -66,31 +66,54 @@ export function largestRemainder(total, pesos, passo = 1) {
   return resultado;
 }
 
-// Índice ponderado de cada carteira: S_i = H_i·peso_historico + P_i·peso_tamanho,
-// normalizado para somar 1. H = participação histórica no produto; P = participação
-// na posição atual (média entre associados e volume, descontada a inadimplência).
-// Sem histórico (ou sem posição), o peso daquele componente é redistribuído ao outro.
-export function calcularShares(carteiras, pesoHistorico, pesoTamanho) {
-  const n = carteiras.length;
-  if (n === 0) return { shares: [], semHistorico: true, semPosicao: true, pesosEfetivos: { historico: 0, tamanho: 0 } };
+// Inadimplência de um grupo: saldo inadimplente ÷ saldo de crédito total, limitada a [0, 1]. Negativos contam
+// como zero; sem saldo de crédito, 0.
+export function indiceInadimplencia(inadimplente, credito) {
+  const c = positivo(credito);
+  return c > 0 ? Math.min(positivo(inadimplente) / c, 1) : 0;
+}
 
-  const H = normalizar(carteiras.map((c) => c.historico));
-  const Q = normalizar(carteiras.map((c) => c.associados));
-  const V = normalizar(carteiras.map((c) => c.volume));
-  let base = Q && V ? Q.map((q, i) => (q + V[i]) / 2) : Q || V;
-  if (base) base = base.map((p, i) => p * (1 - Math.min(Math.max(carteiras[i].inadimplencia || 0, 0), 1)));
+// Índice ponderado de cada grupo: S_i = H_i·peso_historico + P_i·peso_tamanho, normalizado para somar 1.
+// H = participação no histórico do produto. P = tamanho na posição atual:
+//   (participação no saldo do produto × peso_saldo + participação em associados × peso_associados)
+//   × (1 − inadimplência), normalizado; peso_saldo = 1 − peso_associados.
+// Negativos contam como zero. Sem saldo (ou sem associados), o peso daquela parte passa para a outra; sem
+// histórico (ou sem tamanho), o peso daquele componente passa para o outro; sem nenhum, divisão igual.
+export function calcularShares(grupos, pesoHistorico, pesoTamanho, pesoAssociados = 0.5) {
+  const n = grupos.length;
+  const vazios = { historico: 0, tamanho: 0, saldo: 0, associados: 0 };
+  if (n === 0) return { shares: [], semHistorico: true, semPosicao: true, semSaldo: true, semAssociados: true, pesosEfetivos: vazios };
+
+  const H = normalizar(grupos.map((g) => g.historico));
+  const PS = normalizar(grupos.map((g) => g.saldo));
+  const PA = normalizar(grupos.map((g) => g.associados));
+  const wa = PA ? Math.min(positivo(pesoAssociados), 1) : 0;
+  const ws = PS ? 1 - Math.min(positivo(pesoAssociados), 1) : 0;
+  const somaPartes = wa + ws;
+  const base = somaPartes > 0
+    ? grupos.map((g, i) => ((PS ? PS[i] * ws : 0) + (PA ? PA[i] * wa : 0)) / somaPartes * (1 - Math.min(positivo(g.inadimplencia), 1)))
+    : null;
   const P = base ? normalizar(base) : null;
 
   const wh = H ? positivo(pesoHistorico) : 0;
   const wp = P ? positivo(pesoTamanho) : 0;
-  let S = wh + wp > 0 ? normalizar(carteiras.map((_, i) => (H ? H[i] * wh : 0) + (P ? P[i] * wp : 0))) : null;
-  if (!S) S = carteiras.map(() => 1 / n);
+  let S = wh + wp > 0 ? normalizar(grupos.map((_, i) => (H ? H[i] * wh : 0) + (P ? P[i] * wp : 0))) : null;
+  if (!S) S = grupos.map(() => 1 / n);
 
   return {
-    shares: carteiras.map((_, i) => ({ H: H ? H[i] : 0, P: P ? P[i] : 0, S: S[i] })),
+    shares: grupos.map((_, i) => ({
+      H: H ? H[i] : 0, PS: PS ? PS[i] : null, PA: PA ? PA[i] : null, P: P ? P[i] : 0, S: S[i],
+    })),
     semHistorico: !H,
     semPosicao: !P,
-    pesosEfetivos: wh + wp > 0 ? { historico: wh / (wh + wp), tamanho: wp / (wh + wp) } : { historico: 0, tamanho: 0 },
+    semSaldo: !PS,
+    semAssociados: !PA,
+    pesosEfetivos: {
+      historico: wh + wp > 0 ? wh / (wh + wp) : 0,
+      tamanho: wh + wp > 0 ? wp / (wh + wp) : 0,
+      saldo: somaPartes > 0 ? ws / somaPartes : 0,
+      associados: somaPartes > 0 ? wa / somaPartes : 0,
+    },
   };
 }
 

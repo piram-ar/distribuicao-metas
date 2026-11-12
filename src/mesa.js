@@ -5,7 +5,9 @@ import { transacao } from './db.js';
 import { pode } from './acesso.js';
 import {
   calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma, aceitaNegativo, MESES,
+  indiceInadimplencia,
 } from '../shared/engine.js';
+import { CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '../shared/produtos-referencia.js';
 import { formatarComUnidade } from '../shared/numeros.js';
 import { PAPEIS } from './entidades.js';
 import { segmentosSemGrupo } from './vinculos.js';
@@ -68,6 +70,9 @@ async function buscarDistribuicao(db, ano, filialId, segmentoId, produtoId) {
 }
 
 const marcadores = (lista) => lista.map(() => '?').join(', ');
+const formatarData = (iso) => iso.split('-').reverse().join('/');
+// Lista longa nas observações: os 10 primeiros e quantos faltam.
+const resumirLista = (itens) => (itens.length > 10 ? `${itens.slice(0, 10).join(', ')} e mais ${itens.length - 10}` : itens.join(', '));
 
 // Grupos que recebem meta de um par Agência + Segmento: ativos e com ao menos uma carteira ativa.
 // A composição considerada é a vigente (as carteiras que estão no grupo hoje).
@@ -129,34 +134,59 @@ async function calcularSugestao(db, ciclo, ano, filialId, segmentoId, produtoId)
     observacoes.push('Não há histórico de movimentação do produto na agência antes do ciclo.');
   }
 
-  // Tamanho do grupo = soma das carteiras (última posição; sem posição, o cadastro). Inadimplência ponderada pelo volume.
-  const ultimaPosicao = new Map((await db.all(`SELECT p.* FROM posicao_carteira p WHERE p.carteira_id IN (${marcadores(idsCarteiras)})
-    AND p.data_base = (SELECT MAX(x.data_base) FROM posicao_carteira x WHERE x.carteira_id = p.carteira_id)`, ...idsCarteiras))
-    .map((p) => [p.carteira_id, p]));
-  const datasBase = new Set();
-  const semPosicao = [];
-  const entrada = grupos.map((g) => {
-    let associados = 0;
-    let volume = 0;
-    let inadimplenciaPonderada = 0;
-    for (const c of g.carteiras) {
-      const p = ultimaPosicao.get(c.id);
-      if (p) datasBase.add(p.data_base); else semPosicao.push(c.codigo_carteira);
-      const v = p?.volume_carteira_atual ?? c.potencial_financeiro_estimado;
-      associados += p?.qtd_associados ?? c.qtd_associados_ativos;
-      volume += v;
-      inadimplenciaPonderada += (p?.indice_inadimplencia ?? 0) * Math.max(v, 0);
-    }
-    return { historico: historico.get(g.id) || 0, associados, volume, inadimplencia: volume > 0 ? inadimplenciaPonderada / volume : 0 };
-  });
-  if (datasBase.size) observacoes.push(`Posição de carteira (baseline) de ${[...datasBase].join(', ')}.`);
-  if (semPosicao.length) observacoes.push(`Sem posição importada para ${semPosicao.join(', ')}: usados associados e potencial do cadastro.`);
-  if (entrada.some((e) => e.inadimplencia > 0)) observacoes.push('Participação por tamanho descontada pela inadimplência média (ponderada pelo volume) de cada grupo.');
+  // Tamanho do grupo = soma das carteiras na posição por produto (v2.0): para cada produto, a data-base mais
+  // recente importada dele. Saldo do produto X, associados (produto 1) e inadimplência (15 ÷ 22); negativos = zero.
+  const referencia = new Map((await db.all('SELECT id, codigo FROM produtos WHERE codigo IN (?, ?, ?)',
+    CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO)).map((p) => [String(p.codigo), p.id]));
+  const idAssociados = referencia.get(CODIGO_ASSOCIADOS);
+  const idInadimplencia = referencia.get(CODIGO_INADIMPLENCIA);
+  const idCredito = referencia.get(CODIGO_SALDO_CREDITO);
+  const idsProdutos = [...new Set([produtoId, idAssociados, idInadimplencia, idCredito].filter((id) => id !== undefined))];
+  const posicoes = await db.all(`SELECT p.produto_id, p.carteira_id, p.saldo, p.data_base FROM posicao_carteira p
+    JOIN (SELECT produto_id, MAX(data_base) AS data_base FROM posicao_carteira WHERE produto_id IN (${marcadores(idsProdutos)})
+      GROUP BY produto_id) u ON u.produto_id = p.produto_id AND u.data_base = p.data_base
+    WHERE p.carteira_id IN (${marcadores(idsCarteiras)})`, ...idsProdutos, ...idsCarteiras);
+  const saldos = new Map(); // produto_id → Map(carteira_id → saldo)
+  const datasBase = new Map(); // produto_id → data-base usada
+  for (const p of posicoes) {
+    if (!saldos.has(p.produto_id)) saldos.set(p.produto_id, new Map());
+    saldos.get(p.produto_id).set(p.carteira_id, Number(p.saldo));
+    datasBase.set(p.produto_id, p.data_base);
+  }
+  const somaDoGrupo = (idProduto, g) => g.carteiras.reduce((t, c) => t + Math.max(saldos.get(idProduto)?.get(c.id) ?? 0, 0), 0);
+  const temInadimplencia = saldos.has(idInadimplencia) && saldos.has(idCredito);
+  const entrada = grupos.map((g) => ({
+    historico: historico.get(g.id) || 0,
+    saldo: somaDoGrupo(produtoId, g),
+    associados: somaDoGrupo(idAssociados, g),
+    inadimplencia: temInadimplencia ? indiceInadimplencia(somaDoGrupo(idInadimplencia, g), somaDoGrupo(idCredito, g)) : 0,
+  }));
 
-  const { shares, semHistorico, semPosicao: semTamanho, pesosEfetivos } =
-    calcularShares(entrada, ciclo.peso_historico_bp / 10000, ciclo.peso_tamanho_carteira_bp / 10000);
+  const pesoAssociados = (ciclo.peso_associados_bp ?? 5000) / 10000;
+  const { shares, semHistorico, semPosicao: semTamanho, semSaldo, semAssociados, pesosEfetivos } =
+    calcularShares(entrada, ciclo.peso_historico_bp / 10000, ciclo.peso_tamanho_carteira_bp / 10000, pesoAssociados);
+
+  const dataDe = (id) => (datasBase.has(id) ? formatarData(datasBase.get(id)) : null);
+  const datas = [[produto.codigo, produtoId], [CODIGO_ASSOCIADOS, idAssociados], [CODIGO_INADIMPLENCIA, idInadimplencia], [CODIGO_SALDO_CREDITO, idCredito]]
+    .filter(([, id], i, lista) => dataDe(id) && lista.findIndex(([, outro]) => outro === id) === i)
+    .map(([codigo, id]) => `produto ${codigo} em ${dataDe(id)}`);
+  if (datas.length) observacoes.push(`Posição da carteira usada: ${datas.join('; ')}.`);
+  if (semSaldo) {
+    observacoes.push(`Sem posição do produto ${produto.codigo} nos grupos: tamanho calculado só pelos associados (produto ${CODIGO_ASSOCIADOS}).`);
+  } else {
+    const semPosicao = grupos.flatMap((g) => g.carteiras).filter((c) => !saldos.get(produtoId)?.has(c.id)).map((c) => c.codigo_carteira);
+    if (semPosicao.length) {
+      observacoes.push(`Sem posição do produto ${produto.codigo} em ${resumirLista(semPosicao)}: saldo zero, entram só pelos associados.`);
+    }
+  }
+  if (semAssociados) observacoes.push(`Sem posição de associados (produto ${CODIGO_ASSOCIADOS}) nos grupos: tamanho calculado só pelo saldo do produto.`);
+  if (!temInadimplencia) {
+    observacoes.push(`Inadimplência não considerada: falta a posição do produto ${CODIGO_INADIMPLENCIA} (saldo inadimplente) ou do ${CODIGO_SALDO_CREDITO} (saldo de crédito total).`);
+  } else if (entrada.some((e) => e.inadimplencia > 0)) {
+    observacoes.push(`Tamanho descontado pela inadimplência de cada grupo (produto ${CODIGO_INADIMPLENCIA} ÷ produto ${CODIGO_SALDO_CREDITO}).`);
+  }
   if (semHistorico && ciclo.peso_historico_bp > 0) observacoes.push('Sem histórico positivo dos grupos no produto: índice calculado 100% pelo tamanho.');
-  if (semTamanho && ciclo.peso_tamanho_carteira_bp > 0) observacoes.push('Sem associados/volume nos grupos: índice calculado 100% pelo histórico.');
+  if (semTamanho && ciclo.peso_tamanho_carteira_bp > 0) observacoes.push('Sem saldo nem associados nos grupos: índice calculado 100% pelo histórico.');
   if (semHistorico && semTamanho) observacoes.push('Sem histórico nem tamanho: meta dividida igualmente entre os grupos.');
 
   const sazonalidade = calcularSazonalidade(medias, ciclo.curva_sazonalidade);
@@ -167,14 +197,17 @@ async function calcularSugestao(db, ciclo, ano, filialId, segmentoId, produtoId)
     peso_tamanho_carteira_bp: ciclo.peso_tamanho_carteira_bp,
     curva_sazonalidade: ciclo.curva_sazonalidade,
     meses_historico: ciclo.meses_historico,
+    peso_associados_bp: ciclo.peso_associados_bp ?? 5000,
     pesos_efetivos: pesosEfetivos,
+    datas_base: Object.fromEntries([...datasBase].map(([id, data]) => [id === produtoId ? produto.codigo
+      : id === idAssociados ? CODIGO_ASSOCIADOS : id === idInadimplencia ? CODIGO_INADIMPLENCIA : CODIGO_SALDO_CREDITO, data])),
   };
   // Um item por grupo atual, ainda sem os meses.
   const linhas = grupos.map((g, i) => ({
     grupo_carteira_id: g.id,
     responsaveis: PAPEIS.map((p) => g[p.coluna]),
     carteiras: g.carteiras.map((c) => c.id),
-    shares: [shares[i].H, shares[i].P, shares[i].S],
+    shares: [shares[i].H, shares[i].P, shares[i].S, shares[i].PS, shares[i].PA, entrada[i].inadimplencia],
     realizado12m: realizado12m.get(g.id) || 0,
   }));
   return { meta, produto, linhas, shares, sazonalidade, observacoes, parametros, passo: passoDaUnidade(produto.unidade_medida) };
@@ -186,8 +219,8 @@ async function gravarItens(db, distId, linhas) {
   for (const l of linhas) {
     const { lastInsertRowid: itemId } = await db.run(`INSERT INTO distribuicao_itens
       (distribuicao_id, grupo_carteira_id, ${PAPEIS.map((p) => p.coluna).join(', ')}, carteiras_json, share_historico, share_tamanho, share_final,
-        realizado_12m, meta_sugerida_anual)
-      VALUES (?, ?, ${PAPEIS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?)`, distId, l.grupo_carteira_id, ...l.responsaveis, JSON.stringify(l.carteiras),
+        share_saldo, share_associados, inadimplencia, realizado_12m, meta_sugerida_anual)
+      VALUES (?, ?, ${PAPEIS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, distId, l.grupo_carteira_id, ...l.responsaveis, JSON.stringify(l.carteiras),
     ...l.shares, l.realizado12m, soma(l.sugeridos));
     l.sugeridos.forEach((v, m) => meses.push([itemId, m + 1, v, l.ajustados[m]]));
   }
@@ -244,7 +277,7 @@ async function refazerDesde(db, ciclo, dist, mes, { usuario = null, motivo = nul
     const meses = [...pactuados(item), ...new Array(13 - mes).fill(0)];
     linhas.push({
       grupo_carteira_id: item.grupo_carteira_id, responsaveis: PAPEIS.map((p) => item[p.coluna]), carteiras: item.carteiras,
-      shares: [0, 0, 0], realizado12m: item.realizado_12m, sugeridos: meses, ajustados: meses,
+      shares: [0, 0, 0, null, null, null], realizado12m: item.realizado_12m, sugeridos: meses, ajustados: meses,
     });
   }
   const observacoes = [`Repactuada a partir de ${MESES[mes - 1]}: os meses anteriores seguem como pactuados `
@@ -387,6 +420,9 @@ export async function carregarDistribuicao(db, ano, filialId, segmentoId, produt
       share_historico: i.share_historico,
       share_tamanho: i.share_tamanho,
       share_final: i.share_final,
+      share_saldo: i.share_saldo,
+      share_associados: i.share_associados,
+      inadimplencia: i.inadimplencia,
       realizado_12m: i.realizado_12m,
       sugerido_anual: i.meta_sugerida_anual,
       sugerido_meses: i.sugeridos,

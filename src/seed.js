@@ -1,6 +1,8 @@
 // Dados de exemplo: cooperativa com 2 agências (sob o mesmo GRD), 3 segmentos, 5 gerentes de negócio,
-// 2 assistentes e 2 promotores de negócios, 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos, 24 meses de histórico
-// (out/2024 a set/2026), posição em 30/09/2026 e metas da Matriz para o ciclo 2027.
+// 2 assistentes e 2 promotores de negócios, 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos mais os de
+// referência (1 Associados, com meta; 15 e 22 extras), 24 meses de histórico (out/2024 a set/2026), posição por produto em
+// 30/09/2026 (associados, inadimplência, crédito total e RDC; os produtos de fluxo ficam sem posição) e metas da Matriz
+// para o ciclo 2027.
 // Mais o ciclo 2026 em andamento (simulado), com trocas no meio do ano: ver simularCicloEmAndamento.
 // Gerador pseudoaleatório com semente fixa.
 import path from 'node:path';
@@ -9,6 +11,7 @@ import { abrirBanco, transacao } from './db.js';
 import { registrarVinculo } from './vinculos.js';
 import { resumoFilial, validarFilial, repactuarDistribuicao } from './mesa.js';
 import { somarAnoMes } from '../shared/engine.js';
+import { PRODUTOS_REFERENCIA, CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '../shared/produtos-referencia.js';
 
 const TABELAS = [
   'distribuicao_versoes', 'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
@@ -96,6 +99,13 @@ export async function popularSeed(db) {
       SEG: await inserir(produtoSql, 'SEG-VIDA', 'Seguro de Vida', 'SEGUROS', 'FLUXO_PRODUCAO', 'QUANTIDADE'),
       CONS: await inserir(produtoSql, 'CONS-AUTO', 'Consórcio Auto', 'CONSORCIOS', 'FLUXO_PRODUCAO', 'MONETARIO'),
     };
+    // Produtos de referência do cálculo (v2.0): 1 Associados (recebe meta), 15 e 22 extras (só posição).
+    const referencia = {};
+    for (const p of PRODUTOS_REFERENCIA) {
+      referencia[p.codigo] = await inserir('INSERT INTO produtos (codigo, nome, familia_produto, natureza_meta, unidade_medida, extra) VALUES (?, ?, ?, ?, ?, ?)',
+        p.codigo, p.nome, p.familia_produto, p.natureza_meta, p.unidade_medida, p.extra);
+    }
+    const ASSOC = referencia[CODIGO_ASSOCIADOS];
     const gerenteSql = 'INSERT INTO gerentes (matricula, nome, email, filial_id, segmento_principal_id) VALUES (?, ?, ?, ?, ?)';
     const gn = {
       ANA: await inserir(gerenteSql, '10234', 'Ana Ribeiro', 'ana.ribeiro@coop.exemplo', filial.F1, seg.PF),
@@ -159,23 +169,37 @@ export async function popularSeed(db) {
       ['C0102-06', 'Agro Vale Leite', 'F2AG', 'AG', 'F2', 0.65],
     ];
 
-    const carteiraSql = `INSERT INTO carteiras
-      (codigo_carteira, nome, filial_id, segmento_id, qtd_associados_ativos, potencial_financeiro_estimado)
-      VALUES (?, ?, ?, ?, ?, ?)`;
-    const posicaoSql = `INSERT INTO posicao_carteira
-      (data_base, carteira_id, segmento_id, qtd_associados, volume_carteira_atual, indice_inadimplencia) VALUES (?, ?, ?, ?, ?, ?)`;
+    const carteiraSql = 'INSERT INTO carteiras (codigo_carteira, nome, filial_id, segmento_id) VALUES (?, ?, ?, ?)';
     const historico = []; // gravado em lotes no fim (menos idas ao banco)
+    const posicoes = [];
+    // Posição por produto em 30/09/2026: associados (quantidade ×100), saldo de crédito total (55% do volume),
+    // saldo inadimplente (índice sobre o crédito) e saldo do RDC (30% do volume). Fluxo (crédito pessoal, seguro e
+    // consórcio) sem posição: na sugestão, o tamanho deles vem só dos associados.
+    const posicionar = (carteiraId, associados, volume, indice) => {
+      const credito = Math.round(volume * 0.55);
+      posicoes.push(['2026-09-30', carteiraId, ASSOC, associados * 100], ['2026-09-30', carteiraId, referencia[CODIGO_SALDO_CREDITO], credito],
+        ['2026-09-30', carteiraId, referencia[CODIGO_INADIMPLENCIA], Math.round(credito * indice)],
+        ['2026-09-30', carteiraId, prod.RDC, Math.round(volume * 0.3)]);
+    };
 
     const primeiroMes = '2024-10';
     const ultimos12 = new Set(Array.from({ length: 12 }, (_, i) => somarAnoMes(primeiroMes, 12 + i)));
     const realizado12m = new Map(); // "agência|segmento|produto" → soma da métrica da meta
 
-    for (const [codigo, nome, g, s, f, tamanho] of definicoes) {
+    for (const [indice, [codigo, nome, g, s, f, tamanho]] of definicoes.entries()) {
       const associados = Math.round(ASSOCIADOS[s] * tamanho * entre(0.9, 1.1));
       const volume = Math.round((VOLUME[s] * tamanho * entre(0.85, 1.15)) / 100) * 100;
-      const carteiraId = await inserir(carteiraSql, codigo, nome, filial[f], seg[s], associados, Math.round(volume * 1.4));
+      const carteiraId = await inserir(carteiraSql, codigo, nome, filial[f], seg[s]);
       await vincular('carteira_grupo', carteiraId, grupo[g]);
-      await db.run(posicaoSql, '2026-09-30', carteiraId, seg[s], associados, volume, Math.round(entre(0.005, 0.06) * 10000) / 10000);
+      posicionar(carteiraId, associados, volume, Math.round(entre(0.005, 0.06) * 10000) / 10000);
+
+      // Associados: entrada líquida mensal (sem sorteio, para não mudar a sequência dos demais dados).
+      for (let t = 0; t < 24; t++) {
+        const anoMes = somarAnoMes(primeiroMes, t);
+        const novos = Math.max(0, Math.round(associados * 0.006 * (1 + 0.4 * Math.sin(t + indice))));
+        historico.push([anoMes, filial[f], carteiraId, ASSOC, 0, novos * 100]);
+        if (ultimos12.has(anoMes)) realizado12m.set(`${f}|${s}|ASSOC`, (realizado12m.get(`${f}|${s}|ASSOC`) || 0) + novos * 100);
+      }
 
       for (const p of Object.keys(prod)) {
         const desempenho = entre(0.75, 1.3); // diferencia histórico de tamanho
@@ -210,8 +234,12 @@ export async function popularSeed(db) {
     }
 
     // Carteira nova, cadastrada na agência e ainda não incluída em nenhum grupo.
-    const nova = await inserir(carteiraSql, 'C0101-09', 'Varejo Centro III', filial.F1, seg.PF, 310, 520_000_000);
-    await db.run(posicaoSql, '2026-09-30', nova, seg.PF, 310, 380_000_000, 0.012);
+    const nova = await inserir(carteiraSql, 'C0101-09', 'Varejo Centro III', filial.F1, seg.PF);
+    posicionar(nova, 310, 380_000_000, 0.012);
+    for (let i = 0; i < posicoes.length; i += 500) {
+      const lote = posicoes.slice(i, i + 500);
+      await db.run(`INSERT INTO posicao_carteira (data_base, carteira_id, produto_id, saldo) VALUES ${lote.map(() => '(?, ?, ?, ?)').join(', ')}`, ...lote.flat());
+    }
 
     await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
       VALUES (?, 1500, 6000, 4000, 'HISTORICA', 24, ?)`, ANO_CICLO_EXEMPLO, new Date().toISOString());
@@ -227,6 +255,15 @@ export async function popularSeed(db) {
           await db.run(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
             VALUES (?, ?, ?, ?, ?, ?)`, ANO_CICLO_EXEMPLO, filial[f], seg[s], prod[p], meta, new Date().toISOString());
         }
+      }
+    }
+    // Meta de associados (produto 1): entrada líquida dos últimos 12 meses com crescimento, em associados inteiros.
+    for (const f of Object.keys(filial)) {
+      for (const s of Object.keys(seg)) {
+        const base = realizado12m.get(`${f}|${s}|ASSOC`) || 0;
+        const meta = Math.max(Math.round((base * entre(1.05, 1.2)) / 100) * 100, 1200);
+        await db.run(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
+          VALUES (?, ?, ?, ?, ?, ?)`, ANO_CICLO_EXEMPLO, filial[f], seg[s], ASSOC, meta, new Date().toISOString());
       }
     }
 

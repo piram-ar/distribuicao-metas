@@ -728,16 +728,19 @@ export async function telaMesa(raiz, ctx, params) {
       <div class="memoria-corpo">
         <p>Gerada em ${esc(formatarDataHora(d.gerada_em))}${d.atualizada_em ? ` · ajustes salvos em ${esc(formatarDataHora(d.atualizada_em))}` : ''}.
           Pesos do ciclo: histórico ${p.peso_historico_bp / 100}% · tamanho ${p.peso_tamanho_carteira_bp / 100}%
-          (efetivos: ${formatarFracao(p.pesos_efetivos.historico)} / ${formatarFracao(p.pesos_efetivos.tamanho)}).
+          (efetivos: ${formatarFracao(p.pesos_efetivos.historico)} / ${formatarFracao(p.pesos_efetivos.tamanho)})${p.peso_associados_bp !== undefined
+    ? ` · tamanho: associados ${p.peso_associados_bp / 100}% · saldo ${(10000 - p.peso_associados_bp) / 100}%` : ''}.
           Curva sazonal ${esc(origem)}. Meta base da geração: ${esc(fmtU(d.meta_anual_base))}.
           Histórico e tamanho de cada grupo = soma das carteiras que o compõem.</p>
-        <p class="formula">S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho (normalizado) · M<sub>g,anual</sub> = M<sub>anual</sub> × S<sub>g</sub> · M<sub>g,m</sub> = M<sub>g,anual</sub> × W<sub>m</sub> · arredondamento por maiores restos</p>
+        <p class="formula">P<sub>g</sub> = (saldo<sub>g</sub> × peso_saldo + associados<sub>g</sub> × peso_associados) × (1 − inadimplência<sub>g</sub>) (normalizado) · S<sub>g</sub> = H<sub>g</sub> × peso_histórico + P<sub>g</sub> × peso_tamanho (normalizado) · M<sub>g,anual</sub> = M<sub>anual</sub> × S<sub>g</sub> · M<sub>g,m</sub> = M<sub>g,anual</sub> × W<sub>m</sub> · arredondamento por maiores restos</p>
         ${d.observacoes.length ? `<ul>${d.observacoes.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}
         <div class="tabela-wrap"><table class="tabela compacta">
-          <thead><tr><th>Grupo de carteira</th><th>Carteiras</th><th>Gerente</th><th>Assistente</th><th>Promotor</th><th class="num">H<sub>g</sub> histórico</th><th class="num">P<sub>g</sub> tamanho</th><th class="num">S<sub>g</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
+          <thead><tr><th>Grupo de carteira</th><th>Carteiras</th><th>Gerente</th><th>Assistente</th><th>Promotor</th><th class="num">H<sub>g</sub> histórico</th><th class="num">Saldo</th><th class="num">Associados</th><th class="num">Inadimpl.</th><th class="num">P<sub>g</sub> tamanho</th><th class="num">S<sub>g</sub> final</th><th class="num">Meta sugerida</th></tr></thead>
           <tbody>${s.itens.map((i) => `<tr><td>${esc(i.grupo_nome)}</td><td>${esc(i.carteiras.map((c) => c.codigo_carteira).join(', '))}</td><td>${esc(i.gerente_nome ?? '—')}</td>
             <td>${esc(i.assistente_nome ?? '—')}</td><td>${esc(i.promotor_nome ?? '—')}</td>
-            <td class="num">${formatarFracao(i.share_historico, 2)}</td><td class="num">${formatarFracao(i.share_tamanho, 2)}</td>
+            <td class="num">${formatarFracao(i.share_historico, 2)}</td>${['share_saldo', 'share_associados', 'inadimplencia']
+    .map((k) => `<td class="num">${i[k] === null || i[k] === undefined ? '—' : formatarFracao(i[k], 2)}</td>`).join('')}
+            <td class="num">${formatarFracao(i.share_tamanho, 2)}</td>
             <td class="num"><strong>${formatarFracao(i.share_final, 2)}</strong></td><td class="num">${esc(fmt(i.sugerido_anual))}</td></tr>`).join('')}</tbody>
         </table></div>
         <div class="tabela-wrap"><table class="tabela compacta">

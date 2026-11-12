@@ -101,7 +101,7 @@ usuário (a SPA não recarrega só com mudança de hash).
 
 | Camada | Arquivos |
 |---|---|
-| Motor de cálculo (compartilhado) | `shared/engine.js`, `shared/numeros.js` |
+| Motor de cálculo (compartilhado) | `shared/engine.js`, `shared/numeros.js`, `shared/produtos-referencia.js` |
 | Banco: interface comum e erros de restrição | `src/db.js` |
 | SQLite: esquema, migrações (v1.0 → v1.2) e adaptador | `src/db-sqlite.js` |
 | MySQL: esquema versionado, pool, TLS, mensagens de conexão | `src/db-mysql.js` |
@@ -133,9 +133,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 6); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK ou remoção de coluna exige
-  reconstrução (ver `migrarParaV2`). MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 5); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA`, hoje 7); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
+  `migrarParaV2`); coluna cuja CHECK só cita ela mesma sai com `ALTER TABLE … DROP COLUMN` (ver `migrarParaV7`).
+  MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 6); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -204,8 +205,26 @@ usuário (a SPA não recarrega só com mudança de hash).
   Fluxo/Produção só com `produtos.aceita_negativo = 1` (caixa no cadastro; na importação, SIM/NAO). Vale na
   importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
   distribuição negativa gravada. O motor reparte total negativo (`largestRemainder` com sinal, sem `-0`).
+- Tamanho do grupo (v2.0): vem da **posição por produto** (`posicao_carteira`: data_base, carteira, produto, saldo;
+  layout `data_base | codigo_carteira | codigo_produto | saldo`), nunca do cadastro da carteira (associados e potencial
+  saíram de `carteiras`). Para cada produto vale a **data-base mais recente dele no banco todo** (um arquivo por
+  produto e ciclo). `calcularSugestao` soma por grupo (negativos = zero) o saldo do produto X, o do produto **1**
+  (associados) e a inadimplência **15 ÷ 22** (`indiceInadimplencia`), e `calcularShares` faz
+  P = (part_saldo × peso_saldo + part_associados × peso_associados) × (1 − inadimplência). Sem saldo de X, só
+  associados; sem 15 ou 22, sem inadimplência. `ciclos.peso_associados_bp` (padrão 5000) é o segundo slider em
+  Parâmetros. `distribuicao_itens` guarda `share_saldo`, `share_associados` e `inadimplencia` (nulos nas gerações
+  anteriores à v2.0).
+- Produtos de referência (v2.0): os códigos **1, 15 e 22** ficam só em `shared/produtos-referencia.js` e o cálculo
+  usa o **código** (decisão do usuário). A migração e o seed os criam se faltarem; no cadastro não mudam de código,
+  não inativam nem saem (`exigirNaoReferencia`, `src/cadastros.js`). **Produto extra** (`produtos.extra`): não recebe
+  meta (a importação de metas recusa) e por isso não aparece na Mesa; marcar exige produto sem meta nem distribuição;
+  o 1 nunca é extra. A migração 2.0 descarta as posições antigas (sem correspondência) e, se o 15 ou o 22 já tinham
+  meta, não os marca como extras e registra o conflito na auditoria (`MIGRACAO`) e no log.
+- Mudança destrutiva ou dado incompatível (decisão do usuário, 12/11/2026): a migração ajusta as tabelas sozinha e o
+  seed já traz os dados de exemplo no formato novo; não se escreve documento de deploy à parte para isso.
 - Painel: `GET /api/painel/estrutura` (`pendenciasEstrutura`) devolve carteiras ativas sem grupo, grupos ativos
-  sem gerente, grupos sem principal e segmentos sem grupo na agência, no escopo de agências do usuário.
+  sem gerente, grupos sem principal, segmentos sem grupo na agência e carteiras sem posição de associados (aviso,
+  não bloqueia), no escopo de agências do usuário.
 - `distribuicao_itens` guarda os responsáveis e a composição (`carteiras_json`) da geração; mudanças de grupo,
   composição ou meta marcam a sugestão como desatualizada (pendência que impede enviar/validar), resolvida
   regerando ou repactuando.
@@ -341,7 +360,7 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4) e a v1.9.0 (esquema 5) não rodaram num MySQL**: o MySQL portátil não estava
+  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5) e a v2.0.0 (esquema 6) não rodaram num MySQL**: o MySQL portátil não estava
   mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; com muitas agências e latência alta até o MySQL, pode ficar lento.

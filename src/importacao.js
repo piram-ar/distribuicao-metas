@@ -2,8 +2,9 @@
 // valida todas as linhas antes de gravar e pode ser simulada (validação sem gravar). Registra um log por carga.
 import { ErroNegocio } from './erros.js';
 import { transacao } from './db.js';
-import { parseCentavos, parseDecimal } from '../shared/numeros.js';
+import { parseCentavos } from '../shared/numeros.js';
 import { aceitaNegativo } from '../shared/engine.js';
+import { CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '../shared/produtos-referencia.js';
 
 export const LAYOUTS = {
   metas: {
@@ -31,14 +32,12 @@ export const LAYOUTS = {
   },
   posicao: {
     titulo: 'Posição Atual da Carteira',
-    descricao: 'Baseline de associados e volume por carteira. Usa-se a data-base mais recente de cada carteira.',
+    descricao: `Saldo de cada carteira por produto (um arquivo por produto e ciclo). A sugestão usa, para cada produto, a data-base mais recente importada. Inclua o produto ${CODIGO_ASSOCIADOS} (associados), o ${CODIGO_INADIMPLENCIA} (saldo inadimplente) e o ${CODIGO_SALDO_CREDITO} (saldo de crédito total). Saldo negativo conta como zero no cálculo.`,
     colunas: [
       { nome: 'data_base', obrigatoria: true, exemplo: '2026-09-30' },
       { nome: 'codigo_carteira', obrigatoria: true, exemplo: 'C0101-01' },
-      { nome: 'codigo_segmento', obrigatoria: true, exemplo: 'PF-VAR' },
-      { nome: 'qtd_associados', obrigatoria: true, exemplo: '1180' },
-      { nome: 'volume_carteira_atual', obrigatoria: true, exemplo: '22.400.000,00' },
-      { nome: 'indice_inadimplencia', obrigatoria: false, exemplo: '2,35' },
+      { nome: 'codigo_produto', obrigatoria: true, exemplo: CODIGO_ASSOCIADOS },
+      { nome: 'saldo', obrigatoria: true, exemplo: '1180' },
     ],
   },
 };
@@ -105,6 +104,7 @@ const VALIDADORES = {
     const valor = parseCentavos(b.valor_meta_anual);
     if (valor === null) erro('valor_meta_anual', 'Valor numérico inválido.');
     else if (produto) {
+      if (Number(produto.extra) === 1) erro('codigo_produto', `O produto ${produto.codigo} é um produto extra: não recebe meta.`);
       if (produto.unidade_medida === 'QUANTIDADE' && valor % 100 !== 0) erro('valor_meta_anual', 'Produto medido em quantidade: informe um número inteiro.');
       if (valor < 0 && !aceitaNegativo(produto)) {
         erro('valor_meta_anual', 'Meta de fluxo/produção não pode ser negativa (marque "Aceita números negativos" no cadastro do produto).');
@@ -141,23 +141,14 @@ const VALIDADORES = {
     const dataBase = parseData(b.data_base);
     if (!dataBase) erro('data_base', 'Data inválida (esperado AAAA-MM-DD ou DD/MM/AAAA).');
     const carteira = referencia(ref.carteiras, b.codigo_carteira, 'codigo_carteira', 'Carteira', erro, aviso);
-    const segmento = referencia(ref.segmentos, b.codigo_segmento, 'codigo_segmento', 'Segmento', erro, aviso);
-    if (carteira && segmento && carteira.segmento_id !== segmento.id) erro('codigo_segmento', `O segmento da carteira no cadastro é ${carteira.segmento_codigo}.`);
-    const qtd = parseCentavos(b.qtd_associados);
-    if (qtd === null || qtd < 0 || qtd % 100 !== 0) erro('qtd_associados', 'Informe um número inteiro não negativo.');
-    const volume = parseCentavos(b.volume_carteira_atual);
-    if (volume === null) erro('volume_carteira_atual', 'Valor numérico inválido.');
-    let inadimplencia = null;
-    if (!vazio(b.indice_inadimplencia)) {
-      inadimplencia = parseDecimal(b.indice_inadimplencia);
-      // Aceita fração (0,0235) ou percentual (2,35 ou "2,35%").
-      if (inadimplencia !== null && (inadimplencia > 1 || String(b.indice_inadimplencia).includes('%'))) inadimplencia /= 100;
-      if (inadimplencia === null || inadimplencia < 0 || inadimplencia > 1) erro('indice_inadimplencia', 'Índice inválido (use 0 a 100%).');
-    }
+    const produto = referencia(ref.produtos, b.codigo_produto, 'codigo_produto', 'Produto', erro, aviso);
+    const saldo = parseCentavos(b.saldo);
+    if (saldo === null) erro('saldo', 'Valor numérico inválido.');
+    else if (produto?.unidade_medida === 'QUANTIDADE' && saldo % 100 !== 0) erro('saldo', 'Produto medido em quantidade: informe um número inteiro.');
+    else if (saldo < 0) aviso('Saldo negativo: conta como zero no cálculo da sugestão.');
     return {
-      chave: `${dataBase}|${carteira?.id}`,
-      data_base: dataBase, carteira_id: carteira?.id, segmento_id: segmento?.id,
-      qtd: qtd === null ? null : qtd / 100, volume, inadimplencia,
+      chave: `${dataBase}|${carteira?.id}|${produto?.id}`,
+      data_base: dataBase, carteira_id: carteira?.id, produto_id: produto?.id, saldo,
     };
   },
 };
@@ -189,16 +180,9 @@ const GRAVADORES = {
       { chaves: ['ano_mes', 'carteira_id', 'produto_id'], atualizar: ['filial_id', 'valor_realizado', 'quantidade_realizada'] });
   },
   async posicao(db, registros) {
-    await inserirEmLotes(db, 'posicao_carteira', ['data_base', 'carteira_id', 'segmento_id', 'qtd_associados', 'volume_carteira_atual', 'indice_inadimplencia'],
-      registros.map((r) => [r.data_base, r.carteira_id, r.segmento_id, r.qtd, r.volume, r.inadimplencia]),
-      { chaves: ['data_base', 'carteira_id'], atualizar: ['segmento_id', 'qtd_associados', 'volume_carteira_atual', 'indice_inadimplencia'] });
-    // A posição mais recente de cada carteira também atualiza o cadastro dela.
-    const carteiras = [...new Set(registros.map((r) => r.carteira_id))];
-    for (let i = 0; i < carteiras.length; i += 500) {
-      const lote = carteiras.slice(i, i + 500);
-      await db.run(`UPDATE carteiras SET qtd_associados_ativos = (SELECT p.qtd_associados FROM posicao_carteira p
-        WHERE p.carteira_id = carteiras.id ORDER BY p.data_base DESC LIMIT 1) WHERE id IN (${lote.map(() => '?').join(', ')})`, ...lote);
-    }
+    await inserirEmLotes(db, 'posicao_carteira', ['data_base', 'carteira_id', 'produto_id', 'saldo'],
+      registros.map((r) => [r.data_base, r.carteira_id, r.produto_id, r.saldo]),
+      { chaves: ['data_base', 'carteira_id', 'produto_id'], atualizar: ['saldo'] });
   },
 };
 
