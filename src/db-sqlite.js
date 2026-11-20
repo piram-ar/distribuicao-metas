@@ -12,8 +12,9 @@ import { CODIGOS_REFERENCIA, PRODUTOS_REFERENCIA } from '../shared/produtos-refe
 // agência, segmento e situação do gerente e da situação do GRD); 4 = v1.7.0 (assistentes e promotores de
 // negócios como responsáveis do grupo, e produto que aceita números negativos); 5 = v1.8.0 (repactuação da
 // distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada); 7 = v2.0.0 (posição da carteira
-// por produto, produto extra, peso associados × saldo; carteira sem associados e potencial).
-export const VERSAO_ESQUEMA = 7;
+// por produto, produto extra, peso associados × saldo; carteira sem associados e potencial); 8 = v2.1.0 (segmentos
+// atendidos pela agência e segmento administrativo, no lugar da agência segmentada).
+export const VERSAO_ESQUEMA = 8;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -67,7 +68,6 @@ CREATE TABLE IF NOT EXISTS filiais (
   cidade_uf     TEXT,
   porte         TEXT CHECK (porte IN ('PORTE_I', 'PORTE_II', 'PORTE_III', 'PORTE_IV', 'PORTE_V', 'PORTE_VI')),
   grd_id        INTEGER REFERENCES grds(id) ON DELETE RESTRICT,
-  segmentada    INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1)),
   status        TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
 CREATE INDEX IF NOT EXISTS ix_filiais_grd ON filiais(grd_id);
@@ -77,8 +77,18 @@ CREATE TABLE IF NOT EXISTS segmentos (
   codigo    TEXT NOT NULL UNIQUE,
   nome      TEXT NOT NULL,
   descricao TEXT,
+  administrativo INTEGER NOT NULL DEFAULT 0 CHECK (administrativo IN (0, 1)),
   status    TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))
 );
+
+-- Segmentos atendidos pela agência (v2.1): cada um exige ao menos um grupo ativo com carteira ativa. Segmento
+-- administrativo não entra aqui.
+CREATE TABLE IF NOT EXISTS filial_segmentos (
+  filial_id   INTEGER NOT NULL REFERENCES filiais(id) ON DELETE CASCADE,
+  segmento_id INTEGER NOT NULL REFERENCES segmentos(id) ON DELETE RESTRICT,
+  PRIMARY KEY (filial_id, segmento_id)
+);
+CREATE INDEX IF NOT EXISTS ix_filial_segmentos_segmento ON filial_segmentos(segmento_id);
 
 CREATE TABLE IF NOT EXISTS gerentes (
   id                    INTEGER PRIMARY KEY,
@@ -440,7 +450,7 @@ const COLUNAS_NOVAS = [
   ['produtos', 'aceita_negativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))'],
   ['distribuicoes', 'mes_inicio', 'INTEGER NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)'],
   ['distribuicoes', 'versao', 'INTEGER NOT NULL DEFAULT 1'],
-  ['filiais', 'segmentada', 'INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))'],
+  ['segmentos', 'administrativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (administrativo IN (0, 1))'],
   ['produtos', 'extra', 'INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))'],
   ['ciclos', 'peso_associados_bp', 'INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
   ['distribuicao_itens', 'share_saldo', 'REAL'],
@@ -722,6 +732,41 @@ function migrarParaV7(con, posicoesDescartadas, bancoExistente) {
   }
 }
 
+// v2.0 → v2.1: a agência passa a declarar os segmentos que atende (filial_segmentos), no lugar da marcação
+// "agência segmentada". Agência não segmentada: todos os segmentos (o que ela já precisava ter). Segmentada: os
+// segmentos em que ela tem grupo ativo. Bancos anteriores à v1.9 (sem a coluna) contam como não segmentadas.
+export const SEGMENTOS_DAS_AGENCIAS_V21 = {
+  naoSegmentadas: (comColuna) => `INSERT INTO filial_segmentos (filial_id, segmento_id)
+    SELECT f.id, s.id FROM filiais f, segmentos s ${comColuna ? 'WHERE f.segmentada = 0' : ''}`,
+  segmentadas: `INSERT INTO filial_segmentos (filial_id, segmento_id)
+    SELECT DISTINCT g.filial_id, g.segmento_id FROM grupos_carteira g JOIN filiais f ON f.id = g.filial_id
+    WHERE f.segmentada = 1 AND g.status = 'ATIVO' AND g.segmento_id IS NOT NULL`,
+};
+
+function migrarParaV8(con, bancoExistente) {
+  con.exec('BEGIN');
+  try {
+    const comColuna = existeColuna(con, 'filiais', 'segmentada');
+    let ligacoes = 0;
+    if (bancoExistente && !con.prepare('SELECT 1 FROM filial_segmentos LIMIT 1').get()) {
+      ligacoes += Number(con.prepare(SEGMENTOS_DAS_AGENCIAS_V21.naoSegmentadas(comColuna)).run().changes);
+      if (comColuna) ligacoes += Number(con.prepare(SEGMENTOS_DAS_AGENCIAS_V21.segmentadas).run().changes);
+    }
+    if (comColuna) con.exec('ALTER TABLE filiais DROP COLUMN segmentada');
+    if (bancoExistente) {
+      con.prepare("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)").run(new Date().toISOString(), JSON.stringify({
+        versao: '2.1.0',
+        nota: 'A agência passa a declarar os segmentos que atende (no lugar de "agência segmentada"); segmento pode ser administrativo.',
+        segmentos_vinculados: ligacoes,
+      }));
+    }
+    con.exec('COMMIT');
+  } catch (erro) {
+    con.exec('ROLLBACK');
+    throw erro;
+  }
+}
+
 export function abrirSqlite(arquivo) {
   if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const con = new DatabaseSync(arquivo);
@@ -747,6 +792,7 @@ export function abrirSqlite(arquivo) {
     for (const sql of HISTORICO_INICIAL_V16) con.prepare(sql).run(INICIO_DESCONHECIDO, ts);
   }
   if (con.prepare('PRAGMA user_version').get().user_version < 7) migrarParaV7(con, posicoesDescartadas, bancoExistente);
+  if (con.prepare('PRAGMA user_version').get().user_version < 8) migrarParaV8(con, bancoExistente);
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }

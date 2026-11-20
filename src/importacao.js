@@ -84,6 +84,7 @@ async function carregarReferencias(db) {
     bloqueadas: new Map((await db.all("SELECT ano_ciclo, filial_id, status FROM fluxo_filial WHERE status <> 'RASCUNHO'")).map((h) => [`${h.ano_ciclo}|${h.filial_id}`, h.status])),
     paresComGrupo: new Set((await db.all(`SELECT DISTINCT g.filial_id, g.segmento_id FROM grupos_carteira g
       JOIN carteiras c ON c.grupo_carteira_id = g.id WHERE g.status = 'ATIVO' AND c.status = 'ATIVO'`)).map((p) => `${p.filial_id}|${p.segmento_id}`)),
+    atendidos: new Set((await db.all('SELECT filial_id, segmento_id FROM filial_segmentos')).map((p) => `${p.filial_id}|${p.segmento_id}`)),
   };
 }
 
@@ -112,6 +113,9 @@ const VALIDADORES = {
     }
     const etapa = filial && ref.bloqueadas.get(`${ano}|${filial.id}`);
     if (etapa) erro('codigo_filial', `Distribuição da agência ${etapa === 'VALIDADA' ? 'já validada' : 'enviada para validação'} em ${ano}. ${etapa === 'VALIDADA' ? 'Reabra a agência' : 'Peça ao GRD para devolver'} antes de reimportar.`);
+    if (filial && segmento && Number(segmento.administrativo) !== 1 && !ref.atendidos.has(`${filial.id}|${segmento.id}`)) {
+      aviso(`A agência ${filial.codigo_filial} não atende o segmento ${segmento.codigo} (veja "Segmentos atendidos" no cadastro da agência).`);
+    }
     if (filial && segmento && !ref.paresComGrupo.has(`${filial.id}|${segmento.id}`)) aviso('Não há grupos de carteira ativos (com carteiras) deste segmento na agência: a meta não poderá ser distribuída.');
     if (Number.isInteger(ano) && !ref.ciclos.has(ano)) aviso(`Ciclo ${ano} não existe e será criado com os parâmetros padrão.`);
     return {

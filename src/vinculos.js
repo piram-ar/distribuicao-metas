@@ -109,19 +109,11 @@ export async function registrarVinculo(db, tipo, donoId, novoId, { inicio = hoje
   });
 }
 
-// Carteira principal (obrigatória em grupo com carteiras), chamada depois de a carteira trocar de grupo:
-//  - a principal só sai do grupo se ele ficar vazio; senão é preciso indicar outra principal antes;
+// Carteira principal (opcional desde a v2.1), chamada depois de a carteira trocar de grupo:
+//  - a principal que sai do grupo deixa de ser a principal dele (o grupo fica sem principal);
 //  - a primeira carteira de um grupo vazio vira a principal dele.
 async function ajustarPrincipal(db, carteiraId, grupoId) {
-  const origem = await db.get('SELECT id, nome FROM grupos_carteira WHERE carteira_principal_id = ? AND id <> ?', carteiraId, grupoId ?? 0);
-  if (origem) {
-    const { n } = await db.get('SELECT COUNT(*) AS n FROM carteiras WHERE grupo_carteira_id = ?', origem.id);
-    if (n) {
-      const { codigo_carteira: codigo } = await db.get('SELECT codigo_carteira FROM carteiras WHERE id = ?', carteiraId);
-      throw new ErroNegocio(422, `A carteira ${codigo} é a principal do grupo "${origem.nome}". Indique outra carteira principal nesse grupo antes de transferi-la ou retirá-la.`);
-    }
-    await db.run('UPDATE grupos_carteira SET carteira_principal_id = NULL WHERE id = ?', origem.id);
-  }
+  await db.run('UPDATE grupos_carteira SET carteira_principal_id = NULL WHERE carteira_principal_id = ? AND id <> ?', carteiraId, grupoId ?? 0);
   if (grupoId !== null) {
     await db.run(`UPDATE grupos_carteira SET carteira_principal_id = ? WHERE id = ? AND carteira_principal_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM carteiras WHERE grupo_carteira_id = ? AND id <> ?)`, carteiraId, grupoId, grupoId, carteiraId);
@@ -167,16 +159,10 @@ export async function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio
   const ids = new Set(carteiraIds.map(Number));
   const atuais = (await db.all('SELECT id FROM carteiras WHERE grupo_carteira_id = ?', grupoId)).map((c) => c.id);
   if (ids.size && grupo.status !== 'ATIVO') throw new ErroNegocio(422, 'O grupo está inativo: reative-o antes de vincular carteiras.');
-  if (grupo.carteira_principal_id && !ids.has(grupo.carteira_principal_id)) {
-    const { codigo_carteira: codigo } = await db.get('SELECT codigo_carteira FROM carteiras WHERE id = ?', grupo.carteira_principal_id);
-    throw new ErroNegocio(422, `A carteira principal (${codigo}) precisa estar entre as carteiras do grupo.`);
-  }
   return transacao(db, async () => {
     let incluidas = 0;
     let removidas = 0;
-    // A principal de outro grupo vai por último: se todas as carteiras dele vierem, ele já estará vazio.
-    const principais = new Set((await db.all('SELECT carteira_principal_id AS id FROM grupos_carteira WHERE id <> ? AND carteira_principal_id IS NOT NULL', grupoId)).map((g) => g.id));
-    for (const id of [...ids].sort((a, b) => principais.has(a) - principais.has(b))) {
+    for (const id of ids) {
       const c = await db.get('SELECT * FROM carteiras WHERE id = ?', id);
       if (!c) throw new ErroNegocio(422, `Carteira ${id} não encontrada.`);
       if (c.grupo_carteira_id === grupoId) continue;
@@ -194,16 +180,48 @@ export async function definirCarteirasDoGrupo(db, grupoId, carteiraIds, { inicio
   });
 }
 
-// Toda agência ativa precisa, em cada segmento ativo, de ao menos um grupo que possa receber meta (ativo e com carteira
-// ativa), exceto a agência segmentada, que atende só parte dos segmentos. Devolve as combinações que faltam (uma
-// agência, ou todas com `filialId` nulo).
+// Cada segmento atendido pela agência ativa (filial_segmentos; segmento ativo e não administrativo) precisa de ao
+// menos um grupo que possa receber meta: ativo e com carteira ativa. Devolve as combinações que faltam (uma agência,
+// ou todas com `filialId` nulo).
 export function segmentosSemGrupo(db, filialId = null) {
   return db.all(`SELECT f.id AS filial_id, f.codigo_filial, f.nome AS filial_nome, s.id AS segmento_id, s.nome AS segmento_nome
-    FROM filiais f, segmentos s
-    WHERE f.status = 'ATIVO' AND f.segmentada = 0 AND s.status = 'ATIVO' ${filialId === null ? '' : 'AND f.id = ?'}
+    FROM filial_segmentos fs JOIN filiais f ON f.id = fs.filial_id JOIN segmentos s ON s.id = fs.segmento_id
+    WHERE f.status = 'ATIVO' AND s.status = 'ATIVO' AND s.administrativo = 0 ${filialId === null ? '' : 'AND f.id = ?'}
       AND NOT EXISTS (SELECT 1 FROM grupos_carteira g JOIN carteiras c ON c.grupo_carteira_id = g.id
         WHERE g.filial_id = f.id AND g.segmento_id = s.id AND g.status = 'ATIVO' AND c.status = 'ATIVO')
     ORDER BY f.codigo_filial, s.nome`, ...(filialId === null ? [] : [filialId]));
+}
+
+// Segmentos atendidos pela agência: a lista enviada passa a ser a da agência. Só entram segmentos ativos e não
+// administrativos; um segmento só sai da agência se ela não tiver grupo ativo nele.
+export async function definirSegmentosDaAgencia(db, filialId, segmentoIds) {
+  if (!Array.isArray(segmentoIds)) throw new ErroNegocio(422, 'Lista de segmentos inválida.');
+  const ids = new Set(segmentoIds.map(Number).filter((n) => Number.isInteger(n) && n > 0));
+  const atuais = new Set((await db.all('SELECT segmento_id FROM filial_segmentos WHERE filial_id = ?', filialId)).map((l) => l.segmento_id));
+  return transacao(db, async () => {
+    let incluidos = 0;
+    let removidos = 0;
+    for (const id of ids) {
+      if (atuais.has(id)) continue;
+      const seg = await db.get('SELECT * FROM segmentos WHERE id = ?', id);
+      if (!seg) throw new ErroNegocio(422, `Segmento ${id} não encontrado.`);
+      if (Number(seg.administrativo) === 1) throw new ErroNegocio(422, `O segmento ${seg.codigo} é administrativo: não é atendido pelas agências.`);
+      if (seg.status !== 'ATIVO') throw new ErroNegocio(422, `O segmento ${seg.codigo} está inativo.`);
+      await db.run('INSERT INTO filial_segmentos (filial_id, segmento_id) VALUES (?, ?)', filialId, id);
+      incluidos++;
+    }
+    for (const id of atuais) {
+      if (ids.has(id)) continue;
+      const { n } = await db.get("SELECT COUNT(*) AS n FROM grupos_carteira WHERE filial_id = ? AND segmento_id = ? AND status = 'ATIVO'", filialId, id);
+      if (n) {
+        const { codigo } = await db.get('SELECT codigo FROM segmentos WHERE id = ?', id);
+        throw new ErroNegocio(422, `A agência tem ${n} grupo(s) de carteira ativo(s) no segmento ${codigo}. Inative-os ou mude o segmento deles antes de retirar o segmento da agência.`);
+      }
+      await db.run('DELETE FROM filial_segmentos WHERE filial_id = ? AND segmento_id = ?', filialId, id);
+      removidos++;
+    }
+    return { incluidos, removidos };
+  });
 }
 
 // Agências sob a gestão do GRD: a lista enviada passa a ser a carteira de agências dele.

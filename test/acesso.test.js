@@ -152,7 +152,7 @@ test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência →
     assert.equal(sessao.dados.usuario.perfil, 'PLANEJADOR_AGENCIA');
     assert.ok(!sessao.dados.permissoes.includes('cadastros.ver'));
     assert.deepEqual((await srv.chamar('GET', '/api/mesa/filiais', { cookie: agencia })).dados.map((f) => f.codigo_filial), ['0101']);
-    assert.deepEqual((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: agencia })).dados.map((f) => f.filial.codigo_filial), ['0101']);
+    assert.deepEqual((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: agencia })).dados.itens.map((f) => f.filial.codigo_filial), ['0101']);
     assert.equal((await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f2}`, { cookie: agencia })).status, 403);
     assert.equal((await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f1}`, { cookie: agencia })).status, 200);
     assert.equal((await srv.chamar('GET', '/api/cad/filiais', { cookie: agencia })).status, 403);
@@ -183,7 +183,7 @@ test('rotas: sessão obrigatória, CSRF, escopo por agência, fluxo agência →
     assert.equal((await srv.chamar('POST', '/api/mesa/reabrir', { cookie: grd, corpo: { ano: ANO, filial_id: f1 } })).status, 403);
 
     const master = await entrarSimulado(srv, db, 'master@exemplo.coop');
-    assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: master })).dados.length, 2);
+    assert.equal((await srv.chamar('GET', `/api/painel?ano=${ANO}`, { cookie: master })).dados.itens.length, 2);
     const resumo2 = await srv.chamar('GET', `/api/mesa/resumo?ano=${ANO}&filial_id=${f2}`, { cookie: master });
     const par = resumo2.dados.pares[0];
     const dist = await srv.chamar('GET', `/api/mesa/distribuicao?ano=${ANO}&filial_id=${f2}&segmento_id=${par.segmento_id}&produto_id=${par.produto_id}`, { cookie: master });

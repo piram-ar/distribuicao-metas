@@ -4,10 +4,13 @@ Aplicação web para a Matriz definir metas anuais por Agência × Segmento × P
 agência distribuí-las mês a mês entre os **grupos de carteira** (Bottom-Up), com validação do Gerente Regional
 de Desenvolvimento (GRD), apoiada por um motor de sugestão baseado em histórico e tamanho.
 
-Hierarquia: **cooperativa → agências → grupos de carteira → carteiras → associados → produtos**. O **segmento** só
-qualifica carteiras, grupos e responsáveis, sem restringir os vínculos entre eles. Ele define apenas qual meta o grupo
-recebe (a do segmento do grupo) e quais grupos a agência precisa ter: ao menos um ativo, com carteira ativa, em cada
-segmento, exceto a **agência segmentada** (caixa no cadastro da agência), que atende só parte dos segmentos.
+Hierarquia: **cooperativa → agências → segmentos atendidos → grupos de carteira → carteiras → associados → produtos**.
+A agência declara os **segmentos que atende** (no cadastro dela); cada um precisa de ao menos um grupo de carteira ativo
+com carteira ativa, e o grupo só nasce num segmento atendido pela agência. O **segmento administrativo** (caixa no
+cadastro do segmento) não é atendido nem exigido nas agências, e grupos e carteiras podem usá-lo em qualquer agência. O
+segmento do grupo define qual meta ele recebe; a carteira pode estar num grupo de outro segmento (desvios no
+relacionamento com os associados). A aba **Estrutura** (Cadastros) mostra cada agência em árvore — segmentos, grupos
+com os responsáveis e carteiras — e cria cada nível já ligado ao anterior.
 Os responsáveis (gerente, assistente e promotor de negócios) atuam sobre grupos de carteira; a meta é distribuída e
 acompanhada sempre no nível do grupo.
 
@@ -164,8 +167,9 @@ tem até três responsáveis ao mesmo tempo, um de cada papel: **gerente**, **as
 cada papel com cadastro próprio (aba em Cadastros). Uma pessoa pode responder por vários grupos. Os movimentos das
 pessoas (agência, segmento, admissão e desligamento) também têm histórico.
 O grupo de carteira tem, no formulário, a seleção das carteiras ativas da agência, de qualquer segmento: marcar uma
-carteira de outro grupo a transfere; desmarcar retira do grupo. Agência não segmentada sem grupo ativo com carteira ativa em
-algum segmento aparece no Painel e não pode ser enviada nem validada. O GRD tem o botão **Agências**, usado na
+carteira de outro grupo a transfere; desmarcar retira do grupo. A carteira principal do grupo é opcional (no máximo uma,
+entre as carteiras dele). Agência sem grupo ativo com carteira ativa em algum segmento atendido aparece no Painel e não
+pode ser enviada nem validada. O GRD tem o botão **Agências**, usado na
 promoção ou no desligamento. Cada cadastro mostra o seu **Histórico** de vínculos.
 
 **Exportar para Power BI** gera (XLSX ou CSV) as bases de vínculos com vigência, o realizado mensal por grupo
@@ -197,14 +201,29 @@ Referências a outros cadastros vão pelo código (`codigo_filial`, `codigo_segm
 `matricula_assistente`, `matricula_promotor`,
 `matricula_grd`, `grupo_carteira` pelo nome — desambiguado pela agência da linha) e enums aceitam o código ou o
 rótulo (`PORTE_III` ou `Porte III`). A linha **inclui** um registro novo ou **atualiza** o existente pela chave
-natural (código; para grupos, agência + nome). Em atualizações, colunas não mapeadas ou células vazias mantêm o
-valor atual. Cada linha passa pelas mesmas validações e regras do formulário, em um savepoint próprio; a
-validação simulada executa a carga numa transação desfeita ao final, então o resultado mostrado é exatamente o
-da carga real.
+natural (código; para grupos, agência + nome). Em atualizações, a coluna que não está no arquivo (ou não foi mapeada)
+mantém o valor atual, e a **célula vazia apaga o valor** (ex.: e-mail, GRD da agência, carteira principal); campos
+obrigatórios e o status vazios ficam como estão, com aviso. Os segmentos atendidos pela agência vão na coluna
+`codigos_segmentos`, separados por vírgula. Cada linha passa pelas mesmas validações e regras do formulário, em um
+savepoint próprio; a validação simulada executa a carga numa transação desfeita ao final, então o resultado mostrado é
+exatamente o da carga real. Linha igual ao registro atual não é regravada (aparece como "sem alteração"), e as
+referências são lidas uma vez por carga: arquivos grandes validam em segundos.
+
+### Ações em lote
+
+Nas listas de cadastro, as caixas de seleção permitem ativar, inativar (desligar, com data, para responsáveis e GRDs) ou
+excluir vários registros de uma vez. A ação pede duas confirmações: o resumo e, em seguida, a digitação de um código
+aleatório. Cada registro é processado em separado; os que têm vínculos ficam como estão e aparecem com o motivo.
+
+### Painel
+
+O Painel mostra as agências em páginas (10, 20 ou 50 por página) e só calcula as da página aberta. Os filtros de
+**agência** e **GRD** (seleção múltipla, inclusive "Sem GRD") ficam guardados no navegador.
 
 ## Dados de exemplo
 
-2 agências sob o mesmo GRD (e um segundo GRD sem agências), 3 segmentos (PF Varejo, PJ Micro, Agronegócio),
+2 agências sob o mesmo GRD (e um segundo GRD sem agências), 3 segmentos atendidos pelas duas (PF Varejo, PJ Micro,
+Agronegócio) e 1 administrativo,
 5 gerentes, 2 assistentes, 2 promotores, 8 grupos, 15 carteiras (uma ainda sem grupo), 4 produtos (Crédito Pessoal, RDC — estoque, Seguro de
 Vida — quantidade, Consórcio Auto) mais os de referência (1 Associados, com meta; 15 Saldo Inadimplência e 22 Saldo
 Crédito Total, extras), 24 meses de histórico (out/2024–set/2026), posição por produto em 30/09/2026 (associados,

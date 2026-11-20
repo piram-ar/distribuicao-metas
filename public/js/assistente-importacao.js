@@ -214,7 +214,7 @@ export function montarAssistente(el, { layout, url, nomeModelo, extras = [], aoI
     }
   }
 
-  // Só as colunas mapeadas vão para o servidor: colunas ausentes mantêm o valor atual.
+  // Só as colunas mapeadas vão para o servidor: colunas ausentes mantêm o valor atual; célula vazia apaga (cadastros).
   function linhasMapeadas() {
     return s.linhas.map((l) => {
       const obj = { _linha: l.numero };
@@ -271,7 +271,8 @@ export function montarAssistente(el, { layout, url, nomeModelo, extras = [], aoI
 
   function renderResultado() {
     const r = s.validacao;
-    const detalhe = r.incluidas !== undefined ? `<small>${r.incluidas} inclusão(ões) · ${r.atualizadas} atualização(ões)</small>` : '';
+    const detalhe = r.incluidas !== undefined
+      ? `<small>${r.incluidas} inclusão(ões) · ${r.atualizadas} atualização(ões)${r.sem_alteracao ? ` · ${r.sem_alteracao} sem alteração` : ''}</small>` : '';
     elResultado.innerHTML = `
       <h3>${r.simulacao ? 'Resultado da validação (nada foi gravado)' : 'Importação concluída'}</h3>
       <div class="kpis kpis-mini">

@@ -1,4 +1,5 @@
-// Dados de exemplo: cooperativa com 2 agências (sob o mesmo GRD), 3 segmentos, 5 gerentes de negócio,
+// Dados de exemplo: cooperativa com 2 agências (sob o mesmo GRD), 3 segmentos atendidos por elas e 1 administrativo,
+// 5 gerentes de negócio,
 // 2 assistentes e 2 promotores de negócios, 8 grupos de carteira, 15 carteiras (uma ainda sem grupo), 4 produtos mais os de
 // referência (1 Associados, com meta; 15 e 22 extras), 24 meses de histórico (out/2024 a set/2026), posição por produto em
 // 30/09/2026 (associados, inadimplência, crédito total e RDC; os produtos de fluxo ficam sem posição) e metas da Matriz
@@ -15,7 +16,7 @@ import { PRODUTOS_REFERENCIA, CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SA
 
 const TABELAS = [
   'distribuicao_versoes', 'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
-  'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos',
+  'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos', 'filial_segmentos',
   'vinculos_carteira_grupo', 'vinculos_grupo_gerente', 'vinculos_filial_grd',
   'vinculos_gerente_filial', 'vinculos_gerente_segmento', 'vinculos_gerente_situacao', 'vinculos_grd_situacao',
   ...['assistente', 'promotor'].flatMap((p) => ['grupo', 'filial', 'segmento', 'situacao']
@@ -92,6 +93,13 @@ export async function popularSeed(db) {
       PJ: await inserir(segmentoSql, 'PJ-MIC', 'PJ Micro', 'Microempresas e MEIs com faturamento anual até R$ 360 mil.'),
       AG: await inserir(segmentoSql, 'AGRO', 'Agronegócio', 'Produtores rurais e cooperados do agro.'),
     };
+    // Segmento administrativo (v2.1): não é atendido nem exigido nas agências.
+    await inserir('INSERT INTO segmentos (codigo, nome, descricao, administrativo) VALUES (?, ?, ?, 1)', 'ADM', 'Administrativo',
+      'Carteiras administrativas (cobrança, encerramento, transferência).');
+    // As duas agências atendem os três segmentos de negócio.
+    for (const f of Object.values(filial)) {
+      for (const sg of Object.values(seg)) await db.run('INSERT INTO filial_segmentos (filial_id, segmento_id) VALUES (?, ?)', f, sg);
+    }
     const produtoSql = 'INSERT INTO produtos (codigo, nome, familia_produto, natureza_meta, unidade_medida) VALUES (?, ?, ?, ?, ?)';
     const prod = {
       CRED: await inserir(produtoSql, 'CRED-PES', 'Crédito Pessoal', 'CREDITO', 'FLUXO_PRODUCAO', 'MONETARIO'),

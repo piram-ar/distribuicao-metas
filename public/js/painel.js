@@ -1,5 +1,5 @@
 import { get, post } from './api.js';
-import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast, modal } from './ui.js';
+import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast, modal, multiSelecao, lerPreferencia, gravarPreferencia } from './ui.js';
 
 // Pendências de estrutura (GET /api/painel/estrutura), nas agências do escopo do usuário.
 const INDICADORES = {
@@ -11,13 +11,9 @@ const INDICADORES = {
     titulo: 'Grupos sem gerente', icone: 'i-avatar', coluna: 'Grupo de carteira', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
     ajuda: 'Grupos ativos sem gerente de negócios. Indique o gerente no formulário do grupo, com a data do movimento.',
   },
-  grupos_sem_principal: {
-    titulo: 'Grupos sem carteira principal', icone: 'i-alerta', coluna: 'Grupo de carteira', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
-    ajuda: 'Grupos com carteiras e sem a carteira principal (obrigatória). Indique a principal no formulário do grupo.',
-  },
   segmentos_sem_grupo: {
-    titulo: 'Segmentos sem grupo na agência', icone: 'i-alerta', coluna: 'Agência segmentada', cadastro: 'grupos_carteira', destino: 'grupos de carteira',
-    ajuda: 'Toda agência precisa, em cada segmento, de ao menos um grupo ativo com carteira ativa, e a falta dele impede enviar e validar. Ajuste os grupos ou marque a agência como segmentada no cadastro dela.',
+    titulo: 'Segmentos atendidos sem grupo', icone: 'i-alerta', coluna: 'Grupo ativo com carteira', cadastro: 'estrutura', destino: 'a estrutura das agências',
+    ajuda: 'Cada segmento atendido pela agência precisa de ao menos um grupo ativo com carteira ativa, e a falta dele impede enviar e validar. Crie o grupo (Cadastros → Estrutura) ou retire o segmento de "Segmentos atendidos" no cadastro da agência.',
     valor: () => 'Não',
   },
   carteiras_sem_associados: {
@@ -34,20 +30,35 @@ function situacao(f) {
   return f.pode_validar ? ['pronta', 'Pronta para enviar'] : ['andamento', 'Em distribuição'];
 }
 
+// Cartão de uma agência no Painel.
+function cartaoFilial(f, ehGrd) {
+  const pct = f.pares ? Math.round((f.pares_fechados / f.pares) * 100) : 0;
+  const [classe, texto] = situacao(f);
+  return `<article class="cartao cartao-filial">
+    <div class="cartao-filial-cab">
+      <div><h2>${esc(f.filial.codigo_filial)} · ${esc(f.filial.nome)}</h2>
+        <p class="sub">${esc(f.filial.cidade_uf || '')}${f.grd ? ` · GRD ${esc(f.grd.nome)}` : ' · <span class="txt-erro">sem GRD</span>'}</p></div>
+      <span class="selo selo-${classe}">${esc(texto)}</span>
+    </div>
+    <div class="progresso" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Combinações fechadas">
+      <span data-pct="${pct}"></span></div>
+    <p class="sub">${f.pares_fechados} de ${f.pares} combinações Segmento × Produto fechadas.</p>
+    ${f.pendencias.length && f.fluxo.status !== 'VALIDADA' ? `<ul class="lista-pendencias">${f.pendencias.slice(0, 4).map((p) => `<li>${esc(p)}</li>`).join('')}
+      ${f.pendencias.length > 4 ? `<li class="muted">e mais ${f.pendencias.length - 4}…</li>` : ''}</ul>` : ''}
+    <a class="btn btn-primario" href="#/mesa?filial=${f.filial.id}">${ehGrd && f.fluxo.status === 'ENVIADA' ? 'Revisar e validar' : 'Abrir mesa de distribuição'}</a>
+  </article>`;
+}
+
+// Painel paginado (v2.1): o servidor calcula só as agências da página; os filtros de agência e GRD (multisseleção) e o
+// tamanho da página ficam salvos no navegador.
 export async function telaPainel(raiz, ctx) {
   if (!ctx.ano) {
     raiz.innerHTML = estadoVazio('Nenhum ciclo de metas cadastrado.', 'Crie um ciclo em Parâmetros do ciclo ou importe metas da Matriz.');
     return;
   }
-  const [filiais, ciclo, estrutura] = await Promise.all([
-    get(`/api/painel?ano=${ctx.ano}`),
-    Promise.resolve(ctx.ciclos.find((c) => c.ano === ctx.ano)),
-    get('/api/painel/estrutura'),
-  ]);
-  const validadas = filiais.filter((f) => f.fluxo.status === 'VALIDADA').length;
-  const enviadas = filiais.filter((f) => f.fluxo.status === 'ENVIADA').length;
-  const pares = filiais.reduce((a, f) => a + f.pares, 0);
-  const fechados = filiais.reduce((a, f) => a + f.pares_fechados, 0);
+  const filtros = { filiais: [], grds: [], porPagina: 10, ...lerPreferencia('painel.filtros', {}) };
+  let pagina = 1;
+  const ciclo = ctx.ciclos.find((c) => c.ano === ctx.ano);
   const ehGrd = ctx.sessao.usuario.perfil === 'GRD';
   const semEscopo = ctx.pode('cadastros.ver') ? ['Nenhuma agência ativa.', '']
     : ehGrd ? ['Nenhuma agência sob a sua gestão.', 'Peça ao planejamento para vincular as suas agências ao seu cadastro de GRD.']
@@ -62,44 +73,120 @@ export async function telaPainel(raiz, ctx) {
       </div>
       ${ctx.meta.recursos?.recarregarExemplo && ctx.pode('admin.exemplo') ? '<button class="btn" id="p-exemplo" title="Apaga todos os dados e recarrega a cooperativa de exemplo">Recarregar dados de exemplo</button>' : ''}
     </header>
-    <section class="kpis">
-      <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas</span><strong>${validadas} / ${filiais.length}</strong></div>
-      <div class="kpi ${enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${enviadas}</strong></div>
-      <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas</span><strong>${fechados} / ${pares}</strong></div>
-      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
-        <small>Tamanho: associados ${(ciclo.peso_associados_bp ?? 5000) / 100}% · saldo ${(10000 - (ciclo.peso_associados_bp ?? 5000)) / 100}%</small></div>
-    </section>
+    <section class="kpis" id="p-kpis"></section>
     <h2 class="titulo-secao">Estrutura das carteiras</h2>
-    <section class="kpis">
-      ${Object.entries(INDICADORES).map(([chave, ind]) => {
-        const n = estrutura[chave].length;
-        return `<button type="button" class="kpi kpi-botao ${n ? 'alerta' : 'ok'}" data-indicador="${chave}" ${n ? '' : 'disabled'}>
-          <span class="icone ${ind.icone}" aria-hidden="true"></span><span>${esc(ind.titulo)}</span><strong>${n}</strong>
-          <small>${n ? 'Ver a lista' : 'Nenhuma pendência'}</small></button>`;
-      }).join('')}
-    </section>
-    <section class="cartoes-filiais">
-      ${filiais.length ? filiais.map((f) => {
-        const pct = f.pares ? Math.round((f.pares_fechados / f.pares) * 100) : 0;
-        const [classe, texto] = situacao(f);
-        return `<article class="cartao cartao-filial">
-          <div class="cartao-filial-cab">
-            <div><h2>${esc(f.filial.codigo_filial)} · ${esc(f.filial.nome)}</h2>
-              <p class="sub">${esc(f.filial.cidade_uf || '')}${f.grd ? ` · GRD ${esc(f.grd.nome)}` : ' · <span class="txt-erro">sem GRD</span>'}</p></div>
-            <span class="selo selo-${classe}">${esc(texto)}</span>
-          </div>
-          <div class="progresso" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Combinações fechadas">
-            <span data-pct="${pct}"></span></div>
-          <p class="sub">${f.pares_fechados} de ${f.pares} combinações Segmento × Produto fechadas.</p>
-          ${f.pendencias.length && f.fluxo.status !== 'VALIDADA' ? `<ul class="lista-pendencias">${f.pendencias.slice(0, 4).map((p) => `<li>${esc(p)}</li>`).join('')}
-            ${f.pendencias.length > 4 ? `<li class="muted">e mais ${f.pendencias.length - 4}…</li>` : ''}</ul>` : ''}
-          <a class="btn btn-primario" href="#/mesa?filial=${f.filial.id}">${ehGrd && f.fluxo.status === 'ENVIADA' ? 'Revisar e validar' : 'Abrir mesa de distribuição'}</a>
-        </article>`;
-      }).join('') : estadoVazio(...semEscopo)}
-    </section>`;
+    <section class="kpis" id="p-estrutura"></section>
+    <div class="filtros-painel" id="p-filtros">
+      <div data-filtro="filiais"></div>
+      <div data-filtro="grds"></div>
+      <label class="campo campo-compacto">Agências por página
+        <select id="p-por-pagina">${[10, 20, 50].map((n) => `<option value="${n}"${n === filtros.porPagina ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
+      <button type="button" class="btn btn-mini" id="p-limpar">Limpar filtros</button>
+    </div>
+    <section class="cartoes-filiais" id="p-cartoes" aria-live="polite"></section>
+    <nav class="paginacao" id="p-paginacao" aria-label="Páginas de agências"></nav>`;
 
-  // A CSP não aceita atributo style no HTML: a largura da barra é aplicada pelo DOM.
-  raiz.querySelectorAll('.progresso [data-pct]').forEach((barra) => { barra.style.width = `${barra.dataset.pct}%`; });
+  const salvar = () => gravarPreferencia('painel.filtros', filtros);
+  let opcoesMontadas = false;
+
+  async function carregarPagina() {
+    const q = new URLSearchParams({ ano: ctx.ano, pagina, por_pagina: filtros.porPagina });
+    if (filtros.filiais.length) q.set('filiais', filtros.filiais.join(','));
+    if (filtros.grds.length) q.set('grds', filtros.grds.join(','));
+    const cartoes = raiz.querySelector('#p-cartoes');
+    cartoes.classList.add('carregando');
+    let dados;
+    try {
+      dados = await get(`/api/painel?${q}`);
+    } catch (e) {
+      erroToast(e);
+      return;
+    } finally {
+      cartoes.classList.remove('carregando');
+    }
+    // Filtro salvo que não existe mais (agência fora do escopo, GRD sem agências) é descartado.
+    const validos = (lista, opcoes) => lista.filter((v) => opcoes.some((o) => String(o) === String(v)));
+    const idsFiliais = dados.opcoes.filiais.map((f) => f.id);
+    const idsGrds = [...dados.opcoes.grds.map((g) => g.id), ...(dados.opcoes.sem_grd ? [0] : [])];
+    if (!opcoesMontadas) {
+      opcoesMontadas = true;
+      filtros.filiais = validos(filtros.filiais, idsFiliais).map(Number);
+      filtros.grds = validos(filtros.grds, idsGrds).map(Number);
+      multiSelecao(raiz.querySelector('[data-filtro="filiais"]'), {
+        rotulo: 'Agências', todos: 'Todas',
+        opcoes: dados.opcoes.filiais.map((f) => ({ valor: f.id, rotulo: `${f.codigo_filial} · ${f.nome}` })),
+        selecionados: filtros.filiais,
+        aoMudar: (lista) => { filtros.filiais = lista.map(Number); pagina = 1; salvar(); carregarPagina(); },
+      });
+      multiSelecao(raiz.querySelector('[data-filtro="grds"]'), {
+        rotulo: 'GRD', todos: 'Todos',
+        opcoes: [...dados.opcoes.grds.map((g) => ({ valor: g.id, rotulo: g.nome })), ...(dados.opcoes.sem_grd ? [{ valor: 0, rotulo: 'Sem GRD' }] : [])],
+        selecionados: filtros.grds,
+        aoMudar: (lista) => { filtros.grds = lista.map(Number); pagina = 1; salvar(); carregarPagina(); },
+      });
+      // Esconde os filtros quando o usuário só vê uma agência.
+      raiz.querySelector('#p-filtros').hidden = dados.opcoes.filiais.length <= 1;
+    }
+    pagina = dados.pagina;
+    renderKpis(dados);
+    cartoes.innerHTML = dados.itens.length ? dados.itens.map((f) => cartaoFilial(f, ehGrd)).join('')
+      : dados.opcoes.filiais.length ? estadoVazio('Nenhuma agência com estes filtros.', 'Ajuste ou limpe os filtros de agência e GRD.') : estadoVazio(...semEscopo);
+    // A CSP não aceita atributo style no HTML: a largura da barra é aplicada pelo DOM.
+    cartoes.querySelectorAll('.progresso [data-pct]').forEach((barra) => { barra.style.width = `${barra.dataset.pct}%`; });
+    renderPaginacao(dados);
+  }
+
+  function renderKpis(dados) {
+    const pares = dados.itens.reduce((a, f) => a + f.pares, 0);
+    const fechados = dados.itens.reduce((a, f) => a + f.pares_fechados, 0);
+    const filtrado = filtros.filiais.length || filtros.grds.length;
+    raiz.querySelector('#p-kpis').innerHTML = `
+      <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas${filtrado ? ' (filtro)' : ''}</span><strong>${dados.resumo.validadas} / ${dados.resumo.agencias}</strong></div>
+      <div class="kpi ${dados.resumo.enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${dados.resumo.enviadas}</strong></div>
+      <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas${dados.paginas > 1 ? ' (nesta página)' : ''}</span><strong>${fechados} / ${pares}</strong></div>
+      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
+        <small>Tamanho: associados ${(ciclo.peso_associados_bp ?? 5000) / 100}% · saldo ${(10000 - (ciclo.peso_associados_bp ?? 5000)) / 100}%</small></div>`;
+  }
+
+  function renderPaginacao(dados) {
+    const nav = raiz.querySelector('#p-paginacao');
+    if (dados.paginas <= 1) { nav.innerHTML = dados.total ? `<span class="muted">${dados.total} agência(s)</span>` : ''; return; }
+    const inicio = (dados.pagina - 1) * dados.por_pagina + 1;
+    const fim = Math.min(dados.pagina * dados.por_pagina, dados.total);
+    nav.innerHTML = `<button type="button" class="btn btn-mini" data-ir="${dados.pagina - 1}" ${dados.pagina === 1 ? 'disabled' : ''}>‹ Anterior</button>
+      <span>Agências ${inicio}–${fim} de ${dados.total} · página ${dados.pagina} de ${dados.paginas}</span>
+      <button type="button" class="btn btn-mini" data-ir="${dados.pagina + 1}" ${dados.pagina === dados.paginas ? 'disabled' : ''}>Próxima ›</button>`;
+  }
+
+  raiz.querySelector('#p-paginacao').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ir]');
+    if (!b || b.disabled) return;
+    pagina = Number(b.dataset.ir);
+    carregarPagina();
+    raiz.querySelector('#p-filtros').scrollIntoView({ block: 'start' });
+  });
+  raiz.querySelector('#p-por-pagina').addEventListener('change', (e) => {
+    filtros.porPagina = Number(e.target.value);
+    pagina = 1;
+    salvar();
+    carregarPagina();
+  });
+  raiz.querySelector('#p-limpar').addEventListener('click', () => {
+    filtros.filiais = [];
+    filtros.grds = [];
+    salvar();
+    opcoesMontadas = false;
+    pagina = 1;
+    carregarPagina();
+  });
+
+  const [estrutura] = await Promise.all([get('/api/painel/estrutura'), carregarPagina()]);
+  raiz.querySelector('#p-estrutura').innerHTML = Object.entries(INDICADORES).map(([chave, ind]) => {
+    const n = estrutura[chave].length;
+    return `<button type="button" class="kpi kpi-botao ${n ? 'alerta' : 'ok'}" data-indicador="${chave}" ${n ? '' : 'disabled'}>
+      <span class="icone ${ind.icone}" aria-hidden="true"></span><span>${esc(ind.titulo)}</span><strong>${n}</strong>
+      <small>${n ? 'Ver a lista' : 'Nenhuma pendência'}</small></button>`;
+  }).join('');
 
   raiz.querySelectorAll('[data-indicador]').forEach((b) => b.addEventListener('click', () => {
     const ind = INDICADORES[b.dataset.indicador];

@@ -103,3 +103,74 @@ export function lerPreferencia(chave, padrao = null) {
 export function gravarPreferencia(chave, valor) {
   try { localStorage.setItem(`metas.${chave}`, JSON.stringify(valor)); } catch { /* sem armazenamento */ }
 }
+
+// Código aleatório para a segunda confirmação (sem caracteres ambíguos como 0/O e 1/I).
+function codigoAleatorio(tamanho = 6) {
+  const letras = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.getRandomValues(new Uint8Array(tamanho));
+  return [...bytes].map((b) => letras[b % letras.length]).join('');
+}
+
+// Segunda confirmação de ação em massa ou irreversível: o usuário digita o código mostrado. Devolve true/false.
+export function confirmarDigitando(mensagem, { titulo = 'Confirmar', ok = 'Confirmar', perigo = true } = {}) {
+  const codigo = codigoAleatorio();
+  return new Promise((resolve) => {
+    modal({
+      titulo, largura: 480,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<form class="form-modal" novalidate>
+          <p>${esc(mensagem)}</p>
+          <p>Para confirmar, digite o código <strong class="codigo-confirmacao">${codigo}</strong></p>
+          <label class="campo">Código<input name="codigo" autocomplete="off" spellcheck="false" maxlength="${codigo.length}" aria-describedby="cd-ajuda"></label>
+          <small class="ajuda" id="cd-ajuda">Letras maiúsculas ou minúsculas.</small>
+          <div class="modal-acoes"><button type="button" class="btn" data-nao>Cancelar</button>
+            <button class="btn ${perigo ? 'btn-perigo' : 'btn-primario'}" data-sim disabled>${esc(ok)}</button></div>
+        </form>`;
+        const form = corpo.querySelector('form');
+        const campo = form.elements.codigo;
+        const botao = form.querySelector('[data-sim]');
+        let respondido = false;
+        const responder = (v) => { if (!respondido) { respondido = true; fechar(); resolve(v); } };
+        campo.addEventListener('input', () => { botao.disabled = campo.value.trim().toUpperCase() !== codigo; });
+        form.querySelector('[data-nao]').addEventListener('click', () => responder(false));
+        form.addEventListener('submit', (e) => { e.preventDefault(); if (!botao.disabled) responder(true); });
+        corpo.closest('dialog').addEventListener('close', () => responder(false));
+        campo.focus();
+      },
+    });
+  });
+}
+
+// Caixa de multisseleção com busca (filtros do Painel). `opcoes`: [{ valor, rotulo }]; `selecionados`: valores
+// marcados (vazio = todos). `aoMudar(lista)` recebe os valores marcados.
+export function multiSelecao(el, { rotulo, opcoes, selecionados = [], aoMudar, todos = 'Todas' }) {
+  const marcados = new Set(selecionados.map(String));
+  el.classList.add('multi');
+  el.innerHTML = `<details>
+    <summary><span class="multi-rotulo">${esc(rotulo)}</span> <span class="multi-resumo"></span></summary>
+    <div class="multi-painel">
+      <input type="search" placeholder="Buscar…" aria-label="Buscar em ${esc(rotulo)}">
+      <div class="multi-acoes"><button type="button" class="btn btn-mini" data-todos>Marcar visíveis</button>
+        <button type="button" class="btn btn-mini" data-limpar>Limpar</button></div>
+      <div class="multi-lista" role="group" aria-label="${esc(rotulo)}">${opcoes.map((o) => `<label class="check"><input type="checkbox" value="${esc(o.valor)}"${marcados.has(String(o.valor)) ? ' checked' : ''}>
+        <span>${esc(o.rotulo)}</span></label>`).join('') || '<span class="muted">Nenhuma opção.</span>'}</div>
+    </div></details>`;
+  const resumo = el.querySelector('.multi-resumo');
+  const caixas = [...el.querySelectorAll('.multi-lista input')];
+  const atualizarResumo = () => {
+    const n = caixas.filter((c) => c.checked).length;
+    resumo.textContent = n === 0 ? todos : n === 1 ? caixas.find((c) => c.checked).nextElementSibling.textContent.trim() : `${n} selecionadas`;
+    el.classList.toggle('multi-ativo', n > 0);
+  };
+  const avisar = () => { atualizarResumo(); aoMudar(caixas.filter((c) => c.checked).map((c) => c.value)); };
+  el.querySelector('.multi-lista').addEventListener('change', avisar);
+  el.querySelector('input[type="search"]').addEventListener('input', (e) => {
+    const termo = e.target.value.trim().toLowerCase();
+    for (const c of caixas) c.closest('label').hidden = termo && !c.nextElementSibling.textContent.toLowerCase().includes(termo);
+  });
+  el.querySelector('[data-todos]').addEventListener('click', () => { caixas.filter((c) => !c.closest('label').hidden).forEach((c) => { c.checked = true; }); avisar(); });
+  el.querySelector('[data-limpar]').addEventListener('click', () => { caixas.forEach((c) => { c.checked = false; }); avisar(); });
+  // Fecha ao clicar fora.
+  document.addEventListener('click', (e) => { if (!el.contains(e.target)) el.querySelector('details').open = false; });
+  atualizarResumo();
+}

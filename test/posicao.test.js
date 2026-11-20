@@ -193,6 +193,10 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     UPDATE produtos SET extra = 0, nome = 'Produto antigo 15' WHERE codigo = '15';
     INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual)
       SELECT ${ANO}, (SELECT MIN(id) FROM filiais), (SELECT MIN(id) FROM segmentos), id, 100000 FROM produtos WHERE codigo = '15';
+    DELETE FROM filial_segmentos;
+    ALTER TABLE segmentos DROP COLUMN administrativo;
+    ALTER TABLE filiais ADD COLUMN segmentada INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1));
+    UPDATE filiais SET segmentada = 1 WHERE codigo_filial = '0102';
     PRAGMA user_version = 6;`);
   con.close();
 
@@ -206,7 +210,7 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     console.warn = avisoOriginal;
   }
   try {
-    assert.equal((await db.get('PRAGMA user_version')).user_version, 7);
+    assert.equal((await db.get('PRAGMA user_version')).user_version, 8);
     assert.equal((await db.get('SELECT COUNT(*) AS n FROM posicao_carteira')).n, 0);
     assert.ok(await db.get("SELECT 1 AS x FROM pragma_table_info('posicao_carteira') WHERE name = 'saldo'"));
     assert.ok(!(await db.get("SELECT 1 AS x FROM pragma_table_info('carteiras') WHERE name IN ('qtd_associados_ativos', 'potencial_financeiro_estimado')")));
@@ -214,17 +218,24 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     assert.deepEqual(produtos.map((p) => [p.codigo, p.nome, p.extra]),
       [['1', 'Associados', 0], ['15', 'Produto antigo 15', 0], ['22', 'Saldo Crédito Total', 1]]);
     assert.match(avisos.join(' '), /15 já têm metas/);
-    const nota = JSON.parse((await db.get("SELECT detalhe FROM auditoria WHERE acao = 'MIGRACAO' ORDER BY id DESC")).detalhe);
+    const nota = JSON.parse((await db.get("SELECT detalhe FROM auditoria WHERE acao = 'MIGRACAO' AND detalhe LIKE '%2.0.0%'")).detalhe);
     assert.equal(nota.versao, '2.0.0');
     assert.equal(nota.posicoes_descartadas, 15);
     assert.deepEqual(nota.produtos_criados, ['1', '22']);
     assert.deepEqual(nota.produtos_nao_marcados_extra, ['15']);
     assert.equal((await db.get('SELECT peso_associados_bp FROM ciclos WHERE ano = ?', ANO)).peso_associados_bp, 5000);
+    // v2.1: a agência não segmentada atende todos os segmentos; a segmentada, os que têm grupo ativo nela.
+    const atendidos = async (codigo) => (await db.all(`SELECT s.codigo FROM filial_segmentos fs JOIN filiais f ON f.id = fs.filial_id
+      JOIN segmentos s ON s.id = fs.segmento_id WHERE f.codigo_filial = ? ORDER BY s.codigo`, codigo)).map((l) => l.codigo);
+    assert.deepEqual(await atendidos('0101'), ['ADM', 'AGRO', 'PF-VAR', 'PJ-MIC']);
+    const comGrupo = (await db.all("SELECT DISTINCT s.codigo FROM grupos_carteira g JOIN segmentos s ON s.id = g.segmento_id JOIN filiais f ON f.id = g.filial_id WHERE f.codigo_filial = '0102' AND g.status = 'ATIVO' ORDER BY s.codigo")).map((l) => l.codigo);
+    assert.deepEqual(await atendidos('0102'), comGrupo);
+    assert.ok(!(await db.get("SELECT 1 AS x FROM pragma_table_info('filiais') WHERE name = 'segmentada'")));
   } finally {
     await db.fechar();
   }
   // Abrir de novo não repete a migração.
   const outra = await abrirBanco(arquivo);
-  assert.equal((await outra.get("SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 1);
+  assert.equal((await outra.get("SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 2); // 2.0 e 2.1
   await outra.fechar();
 });

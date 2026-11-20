@@ -89,14 +89,18 @@ test('o segmento só qualifica: carteiras e responsáveis de outro segmento entr
   assert.equal(dist.itens[0].carteiras.length, 4);
 });
 
-test('agência precisa de grupo em cada segmento ativo, exceto a segmentada; a pendência impede enviar e validar', async () => {
+test('agência atende segmentos: cada um exige grupo ativo com carteira ativa; administrativo nunca; a pendência impede enviar e validar', async () => {
   const db = await novoBanco();
   const f1 = await um(db, "SELECT * FROM filiais WHERE codigo_filial = '0101'");
   const f2 = await um(db, "SELECT * FROM filiais WHERE codigo_filial = '0102'");
+  const lista = async (id) => (await cadastros.listar(db, 'filiais')).find((f) => f.id === id).segmentos;
   assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo, []);
 
-  // Segmento novo: faltam grupos nas duas agências; o escopo do usuário limita a lista.
+  // Segmento novo não é exigido até a agência passar a atendê-lo.
   const novo = await cadastros.criar(db, 'segmentos', { codigo: 'PF-AR', nome: 'PF Alta Renda' });
+  assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo, []);
+  await cadastros.atualizar(db, 'filiais', f1.id, { ...f1, segmentos: [...(await lista(f1.id)), novo.id] });
+  await cadastros.atualizar(db, 'filiais', f2.id, { ...f2, segmentos: [...(await lista(f2.id)), novo.id] });
   const faltam = (await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo;
   assert.deepEqual(faltam.map((l) => [l.codigo_filial, l.segmento_nome]), [['0101', 'PF Alta Renda'], ['0102', 'PF Alta Renda']]);
   assert.equal((await cadastros.pendenciasEstrutura(db, new Set([f1.id]))).segmentos_sem_grupo.length, 1);
@@ -107,12 +111,19 @@ test('agência precisa de grupo em cada segmento ativo, exceto a segmentada; a p
   assert.equal(bloqueada.pode_validar, false);
   await assert.rejects(mesa.validarFilial(db, ANO, f1.id), /pendências/);
 
-  // Agência segmentada: não exige grupo em nenhum segmento, mesmo sem nenhum dos segmentos atendidos.
-  await cadastros.atualizar(db, 'filiais', f1.id, { ...f1, segmentada: 1 });
+  // Retirar o segmento da agência tira a exigência.
+  await cadastros.atualizar(db, 'filiais', f1.id, { ...f1, segmentos: (await lista(f1.id)).filter((s) => s !== novo.id) });
   assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo.map((l) => l.codigo_filial), ['0102']);
   assert.ok(!(await mesa.resumoFilial(db, ANO, f1.id)).pendencias.some((p) => /não tem grupo ativo com carteira ativa/.test(p)));
 
-  // Só conta grupo ativo com carteira ativa, a condição para receber meta; segmento inativo não é cobrado.
+  // O grupo só nasce em segmento atendido pela agência (ou administrativo).
+  await assert.rejects(cadastros.criar(db, 'grupos_carteira', { nome: 'Alta Renda Centro', filial_id: f1.id, segmento_id: novo.id }), /não atende o segmento PF-AR/);
+  const adm = await um(db, "SELECT id FROM segmentos WHERE codigo = 'ADM'");
+  await cadastros.criar(db, 'grupos_carteira', { nome: 'Cobrança Centro', filial_id: f1.id, segmento_id: adm.id });
+  // Segmento administrativo não entra na lista da agência.
+  await assert.rejects(cadastros.atualizar(db, 'filiais', f1.id, { ...f1, segmentos: [...(await lista(f1.id)), adm.id] }), /administrativo/);
+
+  // Só conta grupo ativo com carteira ativa.
   const grupoNovo = await cadastros.criar(db, 'grupos_carteira', { nome: 'Alta Renda Vale', filial_id: f2.id, segmento_id: novo.id });
   assert.equal((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo.length, 1);
   const pf = await um(db, "SELECT id FROM segmentos WHERE codigo = 'PF-VAR'");
@@ -120,53 +131,71 @@ test('agência precisa de grupo em cada segmento ativo, exceto a segmentada; a p
   assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo, []);
   await cadastros.alterarStatus(db, 'carteiras', nova.id, 'INATIVO');
   assert.equal((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo.length, 1);
-  await cadastros.alterarStatus(db, 'segmentos', novo.id, 'INATIVO');
-  assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo, []);
 
-  // Na importação, SIM/NAO.
-  const r = await cadastros.importarCadastro(db, 'filiais', [{ _linha: 2, codigo_filial: '0102', segmentada: 'SIM' }], { simular: false });
-  assert.equal(r.linhas_com_erro, 0);
-  assert.equal((await um(db, "SELECT segmentada FROM filiais WHERE codigo_filial = '0102'")).segmentada, 1);
+  // Segmento com grupo ativo na agência não sai da lista dela.
+  await assert.rejects(cadastros.atualizar(db, 'filiais', f2.id, { ...f2, segmentos: (await lista(f2.id)).filter((s) => s !== novo.id) }), /grupo\(s\) de carteira ativo/);
+
+  // Marcar o segmento como administrativo o tira das agências (e da exigência); desmarcar devolve às que têm grupo nele.
+  const seg = await um(db, 'SELECT * FROM segmentos WHERE id = ?', novo.id);
+  await cadastros.atualizar(db, 'segmentos', novo.id, { ...seg, administrativo: 1 });
+  assert.ok(!(await lista(f2.id)).includes(novo.id));
+  assert.deepEqual((await cadastros.pendenciasEstrutura(db)).segmentos_sem_grupo, []);
+  await cadastros.atualizar(db, 'segmentos', novo.id, { ...seg, administrativo: 0 });
+  assert.ok((await lista(f2.id)).includes(novo.id));
+  assert.ok(!(await lista(f1.id)).includes(novo.id));
+
+  // Na importação: códigos separados por vírgula (ou ponto e vírgula).
+  let r = await cadastros.importarCadastro(db, 'filiais', [{ _linha: 2, codigo_filial: '0101', codigos_segmentos: 'PF-VAR, AGRO' }], { simular: false });
+  assert.equal(r.linhas_com_erro, 1, 'a 0101 tem grupo ativo PJ-MIC');
+  assert.match(r.erros[0].mensagem, /PJ-MIC/);
+  r = await cadastros.importarCadastro(db, 'filiais', [{ _linha: 2, codigo_filial: '0101', codigos_segmentos: 'PF-VAR,PJ-MIC;AGRO,PF-AR' }], { simular: false });
+  assert.equal(r.atualizadas, 1, JSON.stringify(r.erros));
+  assert.ok((await lista(f1.id)).includes(novo.id));
 });
 
-test('grupo de carteira: a carteira principal é obrigatória, única e sempre do grupo', async () => {
+test('grupo de carteira: a carteira principal é opcional, única e sempre do grupo', async () => {
   const db = await novoBanco();
   const centro = await grupo(db, 'Varejo Urbano Centro');
   const [c01, c02, c03, c09] = [await carteira(db, 'C0101-01'), await carteira(db, 'C0101-02'), await carteira(db, 'C0101-03'), await carteira(db, 'C0101-09')];
   // Nos dados de exemplo a primeira carteira de cada grupo virou a principal.
   assert.equal(centro.carteira_principal_id, c01.id);
 
-  // Trocar a principal mantém só uma; grupo com carteiras não fica sem principal.
+  // Trocar a principal mantém só uma; o grupo pode ficar sem principal.
   await cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteiras: [c01.id, c02.id], carteira_principal_id: c02.id });
   assert.equal((await grupo(db, 'Varejo Urbano Centro')).carteira_principal_id, c02.id);
-  await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteiras: [c01.id, c02.id], carteira_principal_id: '' }), /Indique a carteira principal/);
-
-  // Carteira fora da seleção (ou de outro grupo) não pode ser a principal; a recusa não grava nada.
-  await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteiras: [c01.id], carteira_principal_id: c02.id }), /principal \(C0101-02\)/);
-  assert.equal((await carteira(db, 'C0101-02')).grupo_carteira_id, centro.id);
-  await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteira_principal_id: c03.id }), /precisa estar entre/);
-
-  // A principal só sai do grupo (pela carteira ou por outro grupo) depois de outra ser indicada.
-  await assert.rejects(cadastros.atualizar(db, 'carteiras', c02.id, { ...c02, grupo_carteira_id: null }), /principal do grupo "Varejo Urbano Centro"/);
-  await assert.rejects(cadastros.importarCadastro(db, 'carteiras', [{ codigo_carteira: 'C0101-02', grupo_carteira: 'Varejo Universitário', codigo_filial: '0101' }], { simular: false })
-    .then((r) => { if (r.linhas_com_erro) throw new Error(r.erros[0].mensagem); }), /principal do grupo/);
-
-  // Novo gerente: grupo novo que recebe todas as carteiras de outro, inclusive a principal (o grupo antigo fica vazio).
-  const novo = await cadastros.criar(db, 'grupos_carteira', {
-    nome: 'Varejo Centro Novo', filial_id: centro.filial_id, segmento_id: centro.segmento_id, carteiras: [c01.id, c02.id], carteira_principal_id: c01.id, vigencia: '2026-10-01',
-  });
-  assert.equal(novo.carteira_principal_id, c01.id);
+  await cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteiras: [c01.id, c02.id], carteira_principal_id: '' });
   assert.equal((await grupo(db, 'Varejo Urbano Centro')).carteira_principal_id, null);
 
-  // A primeira carteira de um grupo vazio vira a principal; a importação aceita o código da principal.
-  await cadastros.atualizar(db, 'carteiras', c09.id, { ...c09, grupo_carteira_id: centro.id });
-  assert.equal((await grupo(db, 'Varejo Urbano Centro')).carteira_principal_id, c09.id);
-  const r = await cadastros.importarCadastro(db, 'grupos_carteira', [{ nome: 'Varejo Centro Novo', codigo_filial: '0101', codigo_carteira_principal: 'C0101-02' }], { simular: false });
+  // Carteira de outro grupo (ou fora da seleção) não pode ser a principal; a recusa não grava nada.
+  await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteira_principal_id: c03.id }), /precisa estar entre/);
+  await assert.rejects(cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...centro, carteiras: [c01.id], carteira_principal_id: c02.id }), /precisa estar entre/);
+  assert.equal((await carteira(db, 'C0101-02')).grupo_carteira_id, centro.id);
+
+  // A principal que sai do grupo deixa de ser a principal (sem bloquear a troca).
+  await cadastros.atualizar(db, 'grupos_carteira', centro.id, { ...(await grupo(db, 'Varejo Urbano Centro')), carteira_principal_id: c02.id });
+  await cadastros.atualizar(db, 'carteiras', c02.id, { ...(await carteira(db, 'C0101-02')), grupo_carteira_id: null });
+  assert.equal((await grupo(db, 'Varejo Urbano Centro')).carteira_principal_id, null);
+
+  // Grupo novo; a primeira carteira de um grupo vazio vira a principal.
+  const novo = await cadastros.criar(db, 'grupos_carteira', {
+    nome: 'Varejo Centro Novo', filial_id: centro.filial_id, segmento_id: centro.segmento_id, carteiras: [c01.id], carteira_principal_id: c01.id, vigencia: '2026-10-01',
+  });
+  assert.equal(novo.carteira_principal_id, c01.id);
+  const vazio = await cadastros.criar(db, 'grupos_carteira', { nome: 'Varejo Vazio', filial_id: centro.filial_id, segmento_id: centro.segmento_id });
+  await cadastros.atualizar(db, 'carteiras', c09.id, { ...c09, grupo_carteira_id: vazio.id });
+  assert.equal((await grupo(db, 'Varejo Vazio')).carteira_principal_id, c09.id);
+
+  // Na importação, o código da principal; célula vazia retira a principal.
+  await cadastros.atualizar(db, 'carteiras', c02.id, { ...(await carteira(db, 'C0101-02')), grupo_carteira_id: novo.id });
+  let r = await cadastros.importarCadastro(db, 'grupos_carteira', [{ nome: 'Varejo Centro Novo', codigo_filial: '0101', codigo_carteira_principal: 'C0101-02' }], { simular: false });
   assert.equal(r.atualizadas, 1, JSON.stringify(r.erros));
   assert.equal((await grupo(db, 'Varejo Centro Novo')).carteira_principal_id, c02.id);
+  r = await cadastros.importarCadastro(db, 'grupos_carteira', [{ nome: 'Varejo Centro Novo', codigo_filial: '0101', codigo_carteira_principal: '' }], { simular: false });
+  assert.equal(r.atualizadas, 1, JSON.stringify(r.erros));
+  assert.equal((await grupo(db, 'Varejo Centro Novo')).carteira_principal_id, null);
 });
 
-test('painel: carteiras sem grupo, grupos sem gerente e grupos sem carteira principal, no escopo do usuário', async () => {
+test('painel: carteiras sem grupo e grupos sem gerente, no escopo do usuário', async () => {
   const db = await novoBanco();
   const f1 = await um(db, "SELECT id FROM filiais WHERE codigo_filial = '0101'");
   const f2 = await um(db, "SELECT id FROM filiais WHERE codigo_filial = '0102'");
@@ -174,13 +203,11 @@ test('painel: carteiras sem grupo, grupos sem gerente e grupos sem carteira prin
   let p = await cadastros.pendenciasEstrutura(db);
   assert.deepEqual(p.carteiras_sem_grupo.map((c) => c.codigo_carteira), ['C0101-09']);
   assert.equal(p.grupos_sem_gerente.length, 0);
-  assert.equal(p.grupos_sem_principal.length, 0);
+  assert.equal(p.grupos_sem_principal, undefined); // carteira principal opcional desde a v2.1
 
   await cadastros.criar(db, 'grupos_carteira', { nome: 'Varejo Vale Novo', filial_id: f2.id, segmento_id: seg.id });
-  await db.run("UPDATE grupos_carteira SET carteira_principal_id = NULL WHERE nome = 'Agro Centro'"); // grupo anterior à v1.6
   p = await cadastros.pendenciasEstrutura(db);
   assert.deepEqual(p.grupos_sem_gerente.map((g) => g.nome), ['Varejo Vale Novo']);
-  assert.deepEqual(p.grupos_sem_principal.map((g) => g.nome), ['Agro Centro']);
   // Planejador da agência 0101 só vê a própria agência.
   p = await cadastros.pendenciasEstrutura(db, new Set([f1.id]));
   assert.equal(p.grupos_sem_gerente.length, 0);
@@ -353,7 +380,7 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   antigo.close();
 
   const db = await abrirBanco(arquivo);
-  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 7);
+  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 8);
   const g = await um(db, 'SELECT * FROM grupos_carteira WHERE id = 1');
   assert.equal(g.gerente_id, 1); // o gerente mais frequente nas carteiras do grupo
   assert.equal(g.segmento_id, 1); // preenchido pelo segmento único das carteiras
@@ -367,7 +394,10 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   // v1.8: repactuação (distribuições existentes ficam como versão 1, desde janeiro).
   assert.equal((await um(db, "SELECT dflt_value FROM pragma_table_info('distribuicoes') WHERE name = 'mes_inicio'")).dflt_value, '1');
   assert.ok(await um(db, "SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'distribuicao_versoes'"));
-  assert.equal((await um(db, 'SELECT segmentada FROM filiais WHERE id = 1')).segmentada, 0); // agências existentes: não segmentadas
+  // v2.1: agências existentes (anteriores à "agência segmentada") passam a atender todos os segmentos; sem a coluna antiga.
+  assert.equal((await um(db, 'SELECT COUNT(*) AS n FROM filial_segmentos WHERE filial_id = 1')).n, (await um(db, 'SELECT COUNT(*) AS n FROM segmentos')).n);
+  assert.ok(!(await um(db, "SELECT 1 AS x FROM pragma_table_info('filiais') WHERE name = 'segmentada'")));
+  assert.equal((await um(db, "SELECT dflt_value FROM pragma_table_info('segmentos') WHERE name = 'administrativo'")).dflt_value, '0');
   assert.equal((await um(db, 'SELECT filial_id FROM carteiras WHERE id = 3')).filial_id, 1);
   assert.equal((await um(db, 'SELECT porte FROM filiais WHERE id = 1')).porte, null);
   assert.equal((await um(db, 'SELECT COUNT(*) AS n FROM vinculos_carteira_grupo')).n, 3);
@@ -387,6 +417,6 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   await db.fechar();
   const deNovo = await abrirBanco(arquivo);
   assert.equal((await deNovo.all('PRAGMA foreign_key_check')).length, 0);
-  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 2); // 1.2 e 2.0
+  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 3); // 1.2, 2.0 e 2.1
   await deNovo.fechar();
 });

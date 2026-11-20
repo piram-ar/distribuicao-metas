@@ -549,7 +549,7 @@ export async function resumoFilial(db, ano, filialId) {
   const pendencias = [];
   if (!pares.length) pendencias.push('Não há metas da Matriz para esta agência no ciclo.');
   for (const s of await segmentosSemGrupo(db, filialId)) {
-    pendencias.push(`${s.segmento_nome}: a agência não tem grupo ativo com carteira ativa neste segmento. Ajuste o grupo ou marque a agência como segmentada.`);
+    pendencias.push(`${s.segmento_nome}: a agência não tem grupo ativo com carteira ativa neste segmento atendido. Ajuste os grupos ou retire o segmento do cadastro da agência.`);
   }
   for (const p of pares) {
     const nome = `${p.segmento_nome} · ${p.produto_nome}`;
@@ -630,13 +630,37 @@ export async function regerarCiclo(db, ano) {
   return { regeradas, falhas };
 }
 
-// `permitidas`: Set de ids das agências visíveis ao usuário, ou null para todas.
-export async function painel(db, ano, permitidas = null) {
+// Painel do ciclo, paginado (v2.1): o resumo de cada agência (resumoFilial) é caro, por isso só as agências da página
+// são calculadas. Os totais de etapa do fluxo saem de uma consulta só, sobre todas as agências do filtro.
+//  - `permitidas`: Set de ids das agências visíveis ao usuário, ou null para todas.
+//  - `filiais` / `grds`: filtros (listas de ids; no GRD, 0 = agências sem GRD). Vazios = sem filtro.
+export const POR_PAGINA_PAINEL = [10, 20, 50];
+export async function painel(db, ano, permitidas = null, { pagina = 1, porPagina = 10, filiais: filtroFiliais = [], grds: filtroGrds = [] } = {}) {
   await obterCiclo(db, ano);
-  const filiais = (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))
+  if (!POR_PAGINA_PAINEL.includes(porPagina)) porPagina = POR_PAGINA_PAINEL[0];
+  const doEscopo = (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))
     .filter((f) => !permitidas || permitidas.has(f.id));
+  const grds = await db.all('SELECT id, matricula, nome FROM grds ORDER BY nome');
+  const opcoes = {
+    filiais: doEscopo.map((f) => ({ id: f.id, codigo_filial: f.codigo_filial, nome: f.nome, grd_id: f.grd_id })),
+    grds: grds.filter((g) => doEscopo.some((f) => f.grd_id === g.id)),
+    sem_grd: doEscopo.some((f) => !f.grd_id),
+  };
+  const selFiliais = new Set(filtroFiliais);
+  const selGrds = new Set(filtroGrds);
+  const filtradas = doEscopo.filter((f) => (!selFiliais.size || selFiliais.has(f.id)) && (!selGrds.size || selGrds.has(f.grd_id ?? 0)));
+
+  const etapas = new Map((await db.all('SELECT filial_id, status FROM fluxo_filial WHERE ano_ciclo = ?', ano)).map((l) => [l.filial_id, l.status]));
+  const resumo = {
+    agencias: filtradas.length,
+    validadas: filtradas.filter((f) => etapas.get(f.id) === 'VALIDADA').length,
+    enviadas: filtradas.filter((f) => etapas.get(f.id) === 'ENVIADA').length,
+  };
+  const paginas = Math.max(1, Math.ceil(filtradas.length / porPagina));
+  pagina = Math.min(Math.max(1, pagina), paginas);
+
   const linhas = [];
-  for (const f of filiais) {
+  for (const f of filtradas.slice((pagina - 1) * porPagina, pagina * porPagina)) {
     const r = await resumoFilial(db, ano, f.id);
     linhas.push({
       filial: f,
@@ -649,5 +673,5 @@ export async function painel(db, ano, permitidas = null) {
       pode_validar: r.pode_validar,
     });
   }
-  return linhas;
+  return { itens: linhas, pagina, por_pagina: porPagina, paginas, total: filtradas.length, resumo, opcoes };
 }

@@ -9,6 +9,8 @@
 //  - `formulario: false`: o formulário não desenha o campo; ele tem controle próprio (ex.: a carteira
 //    principal é marcada na lista de carteiras do grupo).
 //  - tipo `booleano`: caixa de seleção, gravada como 0/1 (na importação: SIM/NAO).
+//  - tipo `lista`: vários registros de `ref`, gravados numa tabela de ligação (não é coluna); na importação, os
+//    códigos separados por vírgula (ex.: os segmentos atendidos pela agência).
 
 const STATUS = {
   nome: 'status', rotulo: 'Status', tipo: 'enum', padrao: 'ATIVO', exemplo: 'ATIVO',
@@ -80,8 +82,8 @@ export const ENTIDADES = {
       { nome: 'porte', rotulo: 'Porte', tipo: 'enum', exemplo: 'Porte III', opcoes: PORTES },
       { nome: 'grd_id', rotulo: 'GRD', tipo: 'ref', ref: 'grds', coluna: 'matricula_grd', exemplo: '30101', vinculo: 'filial_grd' },
       {
-        nome: 'segmentada', rotulo: 'Agência segmentada', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
-        ajuda: 'Atende só parte dos segmentos. Sem esta marcação, a agência precisa, em cada segmento ativo, de ao menos um grupo ativo com carteira ativa.',
+        nome: 'segmentos', rotulo: 'Segmentos atendidos', tipo: 'lista', ref: 'segmentos', coluna: 'codigos_segmentos', exemplo: 'PF-VAR,PJ-MIC',
+        ajuda: 'Cada segmento atendido precisa de ao menos um grupo de carteira ativo com carteira ativa na agência. Segmentos administrativos não entram aqui.',
       },
       STATUS,
       VIGENCIA,
@@ -108,6 +110,10 @@ export const ENTIDADES = {
       { nome: 'codigo', rotulo: 'Código', tipo: 'texto', obrigatorio: true, maiusculo: true, exemplo: 'PF-AR' },
       { nome: 'nome', rotulo: 'Nome', tipo: 'texto', obrigatorio: true, exemplo: 'PF Alta Renda' },
       { nome: 'descricao', rotulo: 'Descrição', tipo: 'textarea', exemplo: 'Pessoas físicas com renda mensal acima de R$ 15 mil.' },
+      {
+        nome: 'administrativo', rotulo: 'Segmento administrativo', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
+        ajuda: 'Não é atendido pelas agências nem exigido nelas (ex.: carteiras administrativas). Grupos e carteiras podem usá-lo em qualquer agência.',
+      },
       STATUS,
     ],
   },
@@ -143,7 +149,7 @@ export const ENTIDADES = {
       })),
       {
         nome: 'carteira_principal_id', rotulo: 'Carteira principal', tipo: 'ref', ref: 'carteiras', coluna: 'codigo_carteira_principal',
-        exemplo: 'C0101-01', formulario: false, ajuda: 'Obrigatória quando o grupo tem carteiras.',
+        exemplo: 'C0101-01', formulario: false, ajuda: 'Opcional; quando indicada, precisa ser uma das carteiras do grupo.',
       },
       STATUS,
       VIGENCIA,
@@ -186,7 +192,7 @@ export function layoutCadastro(nome) {
   const def = ENTIDADES[nome];
   return {
     titulo: `Importar ${def.titulo.toLowerCase()}`,
-    descricao: `Inclui novos registros e atualiza os existentes pela chave (${def.chave.map((k) => colunaDoCampo(def, k)).join(' + ')}). Células vazias mantêm o valor atual.`
+    descricao: `Inclui novos registros e atualiza os existentes pela chave (${def.chave.map((k) => colunaDoCampo(def, k)).join(' + ')}). Coluna fora do arquivo (ou não mapeada) mantém o valor atual; célula vazia apaga o valor (exceto campos obrigatórios e status, que ficam como estão).`
       + (def.campos.some((c) => c.vinculo) ? ' Trocas de vínculo entram no histórico com a data de data_vigencia (vazia = hoje).' : ''),
     colunas: def.campos.map((c) => ({
       nome: c.coluna || c.nome,
@@ -197,6 +203,7 @@ export function layoutCadastro(nome) {
       ...(c.opcoes ? { opcoes: Object.keys(c.opcoes) } : {}),
       ...(c.tipo === 'booleano' ? { opcoes: ['SIM', 'NAO'] } : {}),
       ...(c.tipo === 'ref' ? { referencia: `${ENTIDADES[c.ref].codigo} de ${ENTIDADES[c.ref].titulo}` } : {}),
+      ...(c.tipo === 'lista' ? { referencia: `${ENTIDADES[c.ref].codigo} de ${ENTIDADES[c.ref].titulo}, separados por vírgula` } : {}),
     })),
   };
 }

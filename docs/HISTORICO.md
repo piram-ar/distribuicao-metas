@@ -3,6 +3,89 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.1.0 — 20/11/2026 · Ajustes de cadastro, importação e Painel
+
+Pedido (8 ajustes finos):
+1. Importar com célula em branco não limpava o registro existente.
+2. A carteira principal não precisa ser obrigatória.
+3. A validação de arquivos grandes demorava a ponto de estourar o tempo.
+4. Cadastros precisam de seleção para ações em lote (inativar/ativar, excluir), com dupla confirmação por texto aleatório.
+5. O Painel fica lento com todas as agências: paginar.
+6. Alguns segmentos são obrigatórios nas agências e outros só administrativos.
+7. Filtros de agência e GRD (multisseleção) no Painel.
+8. Cadastro sequencial na narrativa: agências possuem segmentos, que possuem grupos, que possuem carteiras; GRDs gerem
+   agências; gerente, assistente e promotor gerem grupos.
+
+Entregue:
+- **Importação de cadastros:**
+  - Confirmado o problema: a célula vazia era ignorada de propósito ("mantém o valor atual").
+  - Agora a célula vazia apaga o valor. A coluna fora do arquivo continua mantendo o valor.
+  - Obrigatório e status vazios ficam como estão, com aviso.
+  - Caixa de seleção vazia volta a "não".
+  - Referência vazia (ex.: GRD) encerra o vínculo no histórico.
+- **Desempenho da importação:**
+  - Cada tabela referenciada é lida uma vez por carga.
+  - Os registros atuais também são lidos uma vez.
+  - Linha igual ao registro atual não é gravada (mostrada como "sem alteração").
+  - Vínculo que não mudou não é regravado.
+  - Resultado com 5.000 carteiras (SQLite em memória):
+
+    | Etapa | Antes | Depois |
+    |---|---|---|
+    | Validação | 6,9 s | 0,9 s |
+    | Gravação | 9,5 s | 0,7 s |
+    | Revalidação do mesmo arquivo | 10 s | 0,03 s |
+
+  - No MySQL o ganho é maior, porque cada consulta evitada era uma ida à rede.
+  - As cargas de metas, histórico e posição já validavam em memória e não mudaram.
+- **Carteira principal opcional:**
+  - No máximo uma, sempre entre as carteiras do grupo.
+  - A que sai do grupo deixa de ser principal, sem bloquear a troca.
+  - O formulário ganhou a opção "Nenhuma".
+  - O indicador "Grupos sem carteira principal" saiu do Painel.
+- **Ações em lote:**
+  - Caixas de seleção nas listas de cadastro para ativar, inativar (ou desligar/readmitir, com data) e excluir.
+  - Dupla confirmação: resumo e digitação de um código aleatório de 6 caracteres.
+  - Cada registro é processado em separado; os que têm vínculo ficam selecionados, com o motivo.
+- **Painel:**
+  - Paginação de 10, 20 ou 50 agências; o servidor calcula só as da página.
+  - Filtros de agência e GRD (multisseleção, com "Sem GRD").
+  - Filtros e tamanho da página guardados no navegador.
+  - Os totais de validadas e enviadas valem para todo o filtro; "combinações fechadas" vale para a página.
+- **Segmentos:**
+  - A agência declara os segmentos atendidos, no lugar de "agência segmentada".
+  - Cada segmento atendido exige ao menos um grupo ativo com carteira ativa.
+  - Novo **segmento administrativo**: não é atendido nem exigido; grupos e carteiras podem usá-lo em qualquer agência.
+  - O grupo só nasce num segmento atendido pela agência ou administrativo.
+  - Um segmento só sai da agência sem grupo ativo nele.
+  - Na importação de agências, coluna `codigos_segmentos` (códigos separados por vírgula).
+  - Na importação de metas, aviso quando a agência não atende o segmento.
+- **Aba Estrutura** (primeira aba de Cadastros):
+  - Árvore da agência: GRD, segmentos atendidos, grupos com os responsáveis e carteiras, com a principal marcada.
+  - Avisos de segmento sem grupo e de carteiras sem grupo.
+  - "Novo grupo" e "Nova carteira" abrem o formulário já ligado ao nível de cima.
+- **Migração** (SQLite 7 → 8, MySQL 6 → 7):
+  - A agência não segmentada passa a atender todos os segmentos; a segmentada, os que já tinham grupo ativo nela.
+  - `filiais.segmentada` sai; entra `segmentos.administrativo`.
+  - Tudo é registrado na auditoria.
+- **Dados de exemplo:** as duas agências atendem PF Varejo, PJ Micro e Agro, e há um segmento "ADM" administrativo.
+
+Decisões (do usuário, 20/11/2026):
+- O modelo é vínculo agência → segmentos mais o tipo "administrativo" no segmento, em vez de só uma marcação de
+  "obrigatório" no segmento.
+- O grupo fica restrito aos segmentos da agência, o que desfaz em parte a decisão de 04/11/2026. A carteira continua
+  podendo estar em grupo de outro segmento.
+- O cadastro sequencial é uma aba "Estrutura" em árvore, e não um assistente passo a passo. As abas de cada cadastro
+  continuam para busca, edição em lote e importação.
+- A agência nova vem com todos os segmentos de negócio marcados no formulário; pela API ou importação, sem a coluna,
+  nasce sem segmentos.
+- A escolha de principal no formulário do grupo (inclusive "Nenhuma") prevalece sobre a regra "primeira carteira de
+  grupo vazio vira principal", que segue valendo quando a carteira entra pelo cadastro dela.
+
+Pendente:
+- Rodar `npm run test:mysql`.
+- Conferir a aba Estrutura e o Painel a 390 e 820 px: o navegador de teste não redimensionou a janela.
+
 ## v2.0.0 — 12/11/2026 · Posição da carteira por produto
 
 Pedido: deixar de usar o cadastro da carteira (associados ativos e potencial financeiro) no cálculo e medir o tamanho

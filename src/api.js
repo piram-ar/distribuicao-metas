@@ -47,6 +47,14 @@ function inteiro(valor, nome) {
   return n;
 }
 
+// Lista de ids na URL ("1,2,3"); vazia = []. O 0 é aceito (ex.: agências sem GRD).
+function listaDeIds(valor, nome) {
+  if (valor === undefined || valor === '') return [];
+  const ids = String(valor).split(',').map(Number);
+  if (ids.length > 5000 || ids.some((n) => !Number.isSafeInteger(n) || n < 0)) throw new ErroNegocio(400, `Parâmetro "${nome}" inválido.`);
+  return ids;
+}
+
 // Percentual informado na tela (ex.: 15 ou "15,5") → basis points.
 function bp(valor, nome) {
   const n = parseDecimal(valor);
@@ -164,6 +172,8 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   rota('PATCH', '/api/cad/:entidade/:id/status', 'cadastros.editar', ({ p, corpo, usuario }) =>
     cadastros.alterarStatus(db, p.entidade, inteiro(p.id, 'id'), corpo.status, { vigencia: corpo.vigencia, usuario: usuario.login }));
   rota('DELETE', '/api/cad/:entidade/:id', 'cadastros.editar', ({ p }) => cadastros.excluir(db, p.entidade, inteiro(p.id, 'id')));
+  rota('POST', '/api/cad/:entidade/lote', 'cadastros.editar', ({ p, corpo, usuario }) =>
+    cadastros.acaoEmLote(db, p.entidade, corpo.acao, corpo.ids, { vigencia: corpo.vigencia, usuario: usuario.login }));
 
   // ---- Vínculos com vigência ----
   rota('GET', '/api/vinculos/:entidade/:id', 'cadastros.ver', ({ p }) => historicoVinculos(db, p.entidade, inteiro(p.id, 'id')));
@@ -244,7 +254,12 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     acesso.exigirFilial(usuario, args[1]);
     return args;
   };
-  rota('GET', '/api/painel', 'painel.ver', ({ q, usuario }) => mesa.painel(db, inteiro(q.ano, 'ano'), acesso.filiaisPermitidas(usuario)));
+  rota('GET', '/api/painel', 'painel.ver', ({ q, usuario }) => mesa.painel(db, inteiro(q.ano, 'ano'), acesso.filiaisPermitidas(usuario), {
+    pagina: q.pagina ? inteiro(q.pagina, 'pagina') : 1,
+    porPagina: q.por_pagina ? inteiro(q.por_pagina, 'por_pagina') : 10,
+    filiais: listaDeIds(q.filiais, 'filiais'),
+    grds: listaDeIds(q.grds, 'grds'),
+  }));
   rota('GET', '/api/painel/estrutura', 'painel.ver', ({ usuario }) => cadastros.pendenciasEstrutura(db, acesso.filiaisPermitidas(usuario)));
   rota('GET', '/api/mesa/filiais', 'mesa.ver', async ({ usuario }) => {
     const permitidas = acesso.filiaisPermitidas(usuario);

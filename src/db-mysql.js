@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO, CONSULTA_PRODUTOS_REFERENCIA, planoProdutosReferencia, avisoConflitoReferencia,
+  SEGMENTOS_DAS_AGENCIAS_V21,
 } from './db-sqlite.js';
 import { CODIGOS_REFERENCIA } from '../shared/produtos-referencia.js';
 import { PAPEIS } from './entidades.js';
@@ -14,8 +15,8 @@ import { PAPEIS } from './entidades.js';
 // 3 = v1.7.0 (assistentes e promotores de negócios como responsáveis do grupo; produto que aceita negativos);
 // 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada);
 // 6 = v2.0.0 (posição da carteira por produto, produto extra, peso associados × saldo; carteira sem associados e
-// potencial).
-export const VERSAO_ESQUEMA_MYSQL = 6;
+// potencial); 7 = v2.1.0 (segmentos atendidos pela agência e segmento administrativo, no lugar da agência segmentada).
+export const VERSAO_ESQUEMA_MYSQL = 7;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -27,7 +28,7 @@ const SQL_MODE = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIV
 const TABELA = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci';
 const STATUS = "status VARCHAR(10) NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))";
 const ACEITA_NEGATIVO = 'aceita_negativo TINYINT NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))';
-const SEGMENTADA = 'segmentada TINYINT NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1))';
+const ADMINISTRATIVO = 'administrativo TINYINT NOT NULL DEFAULT 0 CHECK (administrativo IN (0, 1))';
 // Colunas da repactuação (v1.8) em distribuicoes: no CREATE e no passo 4 de prepararEsquema.
 const REPACTUACAO_V18 = ['mes_inicio INT NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)', 'versao INT NOT NULL DEFAULT 1'];
 // Colunas da v2.0: no CREATE e no passo 6 de prepararEsquema ([tabela, definição]).
@@ -117,7 +118,6 @@ export const ESQUEMA_MYSQL = [
   cidade_uf VARCHAR(200),
   porte VARCHAR(10) CHECK (porte IN ('PORTE_I', 'PORTE_II', 'PORTE_III', 'PORTE_IV', 'PORTE_V', 'PORTE_VI')),
   grd_id INT,
-  ${SEGMENTADA},
   ${STATUS},
   UNIQUE KEY codigo_filial (codigo_filial),
   KEY ix_filiais_grd (grd_id),
@@ -128,8 +128,17 @@ export const ESQUEMA_MYSQL = [
   codigo VARCHAR(50) NOT NULL,
   nome VARCHAR(200) NOT NULL,
   descricao TEXT,
+  ${ADMINISTRATIVO},
   ${STATUS},
   UNIQUE KEY codigo (codigo)
+) ${TABELA}`],
+  ['filial_segmentos', `CREATE TABLE IF NOT EXISTS filial_segmentos (
+  filial_id INT NOT NULL,
+  segmento_id INT NOT NULL,
+  PRIMARY KEY (filial_id, segmento_id),
+  KEY ix_filial_segmentos_segmento (segmento_id),
+  FOREIGN KEY (filial_id) REFERENCES filiais(id) ON DELETE CASCADE,
+  FOREIGN KEY (segmento_id) REFERENCES segmentos(id)
 ) ${TABELA}`],
   ['gerentes', `CREATE TABLE IF NOT EXISTS gerentes (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -565,10 +574,7 @@ async function prepararEsquema(pool, log) {
             await con.query(`ALTER TABLE distribuicoes ADD COLUMN ${coluna}`);
           }
         }
-        // Versão 5 (v1.9): agência segmentada.
-        if (!(await existe(con, 'columns', "table_name = 'filiais' AND column_name = 'segmentada'"))) {
-          await con.query(`ALTER TABLE filiais ADD COLUMN ${SEGMENTADA}`);
-        }
+        // Versão 5 (v1.9): agência segmentada — substituída na versão 7 pelos segmentos da agência (passo abaixo).
         // Versão 6 (v2.0): carteira sem associados e potencial (o tamanho vem da posição por produto), colunas
         // novas e os produtos de referência 1, 15 e 22. Passos idempotentes.
         for (const coluna of ['qtd_associados_ativos', 'potencial_financeiro_estimado']) {
@@ -591,13 +597,41 @@ async function prepararEsquema(pool, log) {
         const plano = planoProdutosReferencia(existentes);
         for (const [sql, params] of plano.comandos) await con.query(sql, params);
         if (plano.conflitos.length) log(avisoConflitoReferencia(plano.conflitos));
-        if (registro) {
+        if (registro && registro.versao < 6) {
           await con.query("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)", [agora, JSON.stringify({
             versao: '2.0.0',
             nota: 'Posição da carteira passa a ser por produto: posições anteriores descartadas (importe a posição nova). Carteira sem associados e potencial.',
             posicoes_descartadas: posicoesDescartadas ?? 0,
             produtos_criados: plano.criados,
             produtos_nao_marcados_extra: plano.conflitos,
+          })]);
+        }
+        // Versão 7 (v2.1): segmento administrativo e segmentos atendidos pela agência (tabela criada acima), no lugar
+        // de "agência segmentada": a não segmentada recebe todos os segmentos; a segmentada, os que já têm grupo ativo.
+        if (!(await existe(con, 'columns', "table_name = 'segmentos' AND column_name = 'administrativo'"))) {
+          await con.query(`ALTER TABLE segmentos ADD COLUMN ${ADMINISTRATIVO}`);
+        }
+        const comSegmentada = await existe(con, 'columns', "table_name = 'filiais' AND column_name = 'segmentada'");
+        let ligacoes = 0;
+        if (registro) {
+          const [[vazia]] = await con.query('SELECT COUNT(*) AS n FROM filial_segmentos');
+          if (!vazia.n) {
+            ligacoes += (await con.query(SEGMENTOS_DAS_AGENCIAS_V21.naoSegmentadas(comSegmentada)))[0].affectedRows;
+            if (comSegmentada) ligacoes += (await con.query(SEGMENTOS_DAS_AGENCIAS_V21.segmentadas))[0].affectedRows;
+          }
+        }
+        if (comSegmentada) {
+          const [checks] = await con.query(`SELECT cc.constraint_name AS nome FROM information_schema.check_constraints cc
+            JOIN information_schema.table_constraints tc ON tc.constraint_schema = cc.constraint_schema AND tc.constraint_name = cc.constraint_name
+            WHERE tc.table_schema = DATABASE() AND tc.table_name = 'filiais' AND cc.check_clause LIKE '%segmentada%'`);
+          for (const { nome } of checks) await con.query(`ALTER TABLE filiais DROP CHECK \`${nome}\``);
+          await con.query('ALTER TABLE filiais DROP COLUMN segmentada');
+        }
+        if (registro && registro.versao < 7) {
+          await con.query("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)", [agora, JSON.stringify({
+            versao: '2.1.0',
+            nota: 'A agência passa a declarar os segmentos que atende (no lugar de "agência segmentada"); segmento pode ser administrativo.',
+            segmentos_vinculados: ligacoes,
           })]);
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
