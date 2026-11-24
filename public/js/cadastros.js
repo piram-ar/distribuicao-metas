@@ -68,8 +68,6 @@ export async function telaCadastros(raiz, ctx, params) {
     carregar();
   }));
 
-  await carregar();
-
   // Rótulo legível de um registro referenciado (ex.: "0101 · Agência Centro").
   function rotuloRef(nomeEnt, id) {
     const reg = s.refs[nomeEnt]?.find((r) => r.id === id);
@@ -733,4 +731,8 @@ export async function telaCadastros(raiz, ctx, params) {
       });
     } catch (e) { erroToast(e); }
   }
+
+  // Só no fim: as constantes acima (referenciados, codigoRef, textoBusca) não existem antes da própria linha, e
+  // carregar() as usa ao abrir direto numa aba de cadastro (preferência salva ou link ?e=…).
+  await carregar();
 }

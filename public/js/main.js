@@ -62,17 +62,24 @@ async function renderizar() {
       document.title = `${a.textContent.trim()} · Distribuição de Metas`;
     } else a.removeAttribute('aria-current');
   });
-  const raiz = document.getElementById('conteudo');
+  const area = document.getElementById('conteudo');
   ctx.guarda = null;
   const [funcao, permissao] = TELAS[tela];
   if (!ctx.pode(permissao)) {
-    raiz.innerHTML = estadoVazio('Acesso não permitido.', 'Seu perfil não tem acesso a esta tela. Fale com o administrador se precisar.');
+    area.innerHTML = estadoVazio('Acesso não permitido.', 'Seu perfil não tem acesso a esta tela. Fale com o administrador se precisar.');
     return;
   }
+  // Cada abertura de tela ganha um contêiner próprio. Se o usuário troca de tela enquanto a anterior ainda espera
+  // a API (comum com o MySQL na rede), a anterior termina num contêiner já fora da página, sem achar null nem
+  // apagar a tela nova.
+  const raiz = document.createElement('div');
+  raiz.className = 'tela';
   raiz.innerHTML = '<div class="carregando">Carregando…</div>';
+  area.replaceChildren(raiz);
   try {
     await funcao(raiz, ctx, params);
   } catch (e) {
+    if (!raiz.isConnected) return; // erro de uma tela que o usuário já deixou
     raiz.innerHTML = `<div class="vazio erro"><strong>Não foi possível abrir a tela.</strong><p>${esc(e.message)}</p></div>`;
     erroToast(e);
   }

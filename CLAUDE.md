@@ -81,6 +81,11 @@ usuário (a SPA não recarrega só com mudança de hash).
   entra nela (e numa migração), não copiando código de gerente.
 - **O servidor é a autoridade de acesso.** Toda rota declara a permissão em `src/api.js` e a etapa do fluxo é
   conferida em `exigirEdicao` (`src/mesa.js`); a interface só esconde o que o perfil não pode usar.
+- **Telas da SPA** (v2.1.1): cada `telaX(raiz, ctx, params)` recebe um contêiner próprio, e `renderizar` (`public/js/main.js`)
+  o descarta quando o usuário troca de tela. Por isso a tela só procura os próprios elementos em `raiz`, nunca em
+  `document`. A primeira carga (`await carregar()`) vai no **fim** da função, depois de todas as constantes:
+  `const f = () => …` declarada depois do `await` quebra com "before initialization". O `test/interface.test.js`
+  confere isso.
 - **Responsivo** (desde 07/11/2026): até 1024 px o menu lateral vira gaveta (`body.menu-aberto`, botão
   `#abrir-menu` em `public/js/main.js`); até 600 px é o leiaute de celular (diálogo encostado embaixo, conciliação da
   Mesa sem ficar fixa). Larguras pelas variáveis `--lateral-largura` e `--gutter`. Tela nova: conferir a 390, 820 e

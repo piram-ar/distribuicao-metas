@@ -3,6 +3,30 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.1.1 — 24/11/2026 · Correção da tela de Cadastros em produção
+
+Relato: com a v2.1.0 em produção, a tela de Cadastros falhava com "can't access lexical declaration 'referenciados'
+before initialization" e, às vezes, "can't access property 'classList', el is null". Não acontecia no ambiente local.
+
+Causas e correções:
+- **`referenciados` antes da inicialização:**
+  - `telaCadastros` chamava `await carregar()` no meio do corpo, antes das constantes `codigoRef`, `textoBusca` e
+    `referenciados`.
+  - No local a tela abria na aba Estrutura, que não as usa. Em produção abria direto numa aba de cadastro (aba
+    lembrada ou link `?e=`).
+  - A chamada foi para o fim da função.
+  - O `test/interface.test.js` confere esse padrão em todas as telas.
+- **`el is null`:**
+  - Era uma corrida entre telas. O Painel (tela inicial) espera o `/api/painel`, lento com o MySQL na rede.
+  - Quem trocava para Cadastros antes da resposta fazia o Painel terminar procurando os filtros na tela nova
+    (`multiSelecao(null)`).
+  - O `catch` do roteador ainda trocava a tela de Cadastros por "Não foi possível abrir a tela".
+  - Agora cada abertura de tela ganha um contêiner próprio (`renderizar` em `public/js/main.js`). A tela que termina
+    depois de o usuário sair dela mexe só no seu contêiner, já fora da página, e o erro dela é ignorado.
+  - Reproduzido no navegador atrasando o `/api/painel` em 2 s: falha com a v2.1.0 e funciona com a correção.
+- **CSP (`script-src 'self'`):** conferida a pedido do usuário. A correção não acrescenta script nem estilo
+  inline, e nenhuma das 8 telas gerou violação de CSP no navegador. O SheetJS não usa `eval` nem `new Function`.
+
 ## v2.1.0 — 20/11/2026 · Ajustes de cadastro, importação e Painel
 
 Pedido (8 ajustes finos):
