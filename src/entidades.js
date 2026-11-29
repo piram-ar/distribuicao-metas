@@ -182,6 +182,14 @@ export const ENTIDADES = {
         nome: 'extra', rotulo: 'Produto extra (não recebe meta)', tipo: 'booleano', padrao: 0, exemplo: 'NAO',
         ajuda: 'Só entra na posição da carteira (ex.: saldo inadimplente). Não recebe meta e não aparece na Mesa.',
       },
+      {
+        nome: 'respeita_alcada', rotulo: 'Respeita a trava de alçada', tipo: 'booleano', padrao: 1, exemplo: 'SIM',
+        ajuda: 'Na Mesa, a meta anual de cada grupo só pode variar até o percentual abaixo sobre a meta sugerida; fora disso o salvamento é bloqueado. Desmarcado, o ajuste é livre.',
+      },
+      {
+        nome: 'percentual_alcada_bp', coluna: 'percentual_alcada', rotulo: 'Trava de alçada (%)', tipo: 'percentual', padrao: 1500, exemplo: '15',
+        ajuda: 'Variação máxima, para mais ou para menos, sobre a meta sugerida de cada grupo (0 a 100%). Só vale com a trava marcada.',
+      },
       STATUS,
     ],
   },

@@ -65,6 +65,63 @@ test('salvar bloqueia alçada e o envio exige soma zero', async () => {
   assert.equal((await mesa.enviarFilial(db, ANO, filial, 'agencia')).fluxo.status, 'ENVIADA');
 });
 
+test('trava de alçada por produto (v2.2): percentual do produto e produto sem trava', async () => {
+  const db = await novoBanco();
+  const filial = await idFilial(db, '0101');
+  const par = await parPfCredito(db, filial);
+  const dist = await mesa.carregarDistribuicao(db, ANO, filial, par.segmento_id, par.produto_id);
+  const [a] = dist.itens;
+  const vezes = (f) => a.meses.map((v) => Math.round(v * f));
+  const lerProduto = () => db.get('SELECT * FROM produtos WHERE id = ?', par.produto_id);
+  const produto = await lerProduto();
+  const alterar = async (campos) => cadastros.atualizar(db, 'produtos', produto.id, { ...(await lerProduto()), ...campos });
+
+  // Trava de 5% no produto: +10% passa a ser bloqueado, e a mensagem cita o percentual do produto.
+  await alterar({ percentual_alcada_bp: '5' });
+  assert.equal((await db.get('SELECT percentual_alcada_bp FROM produtos WHERE id = ?', produto.id)).percentual_alcada_bp, 500);
+  await assert.rejects(async () => mesa.salvarDistribuicao(db, dist.id, [{ grupo_id: a.grupo_id, meses: vezes(1.1) }]), /±5% do produto CRED-PES/);
+
+  // Sem trava: o dobro é salvo, e o resumo não acusa grupo fora da alçada (só o saldo).
+  await alterar({ respeita_alcada: 0 });
+  const situacao = await mesa.salvarDistribuicao(db, dist.id, [{ grupo_id: a.grupo_id, meses: vezes(2) }]);
+  assert.equal(situacao.violacoes, 0);
+  let resumo = await mesa.resumoFilial(db, ANO, filial);
+  let doPar = resumo.pares.find((p) => p.produto_id === par.produto_id && p.segmento_id === par.segmento_id);
+  assert.equal(doPar.alcada_bp, null);
+  assert.equal(doPar.violacoes, 0);
+  assert.ok(!resumo.pendencias.some((t) => /fora da alçada/.test(t)));
+
+  // Voltar a trava não apaga o que foi salvo: o grupo passa a aparecer fora da alçada, como pendência.
+  await alterar({ respeita_alcada: 1 });
+  resumo = await mesa.resumoFilial(db, ANO, filial);
+  doPar = resumo.pares.find((p) => p.produto_id === par.produto_id && p.segmento_id === par.segmento_id);
+  assert.equal(doPar.violacoes, 1);
+  assert.ok(resumo.pendencias.some((t) => t.includes('1 grupo(s) fora da alçada')));
+  // A Mesa recebe a trava no produto (o navegador usa a mesma regra, limiteAlcada).
+  assert.equal((await mesa.carregarDistribuicao(db, ANO, filial, par.segmento_id, par.produto_id)).produto.percentual_alcada_bp, 500);
+});
+
+test('cadastro de produtos: trava de alçada no formulário e na importação', async () => {
+  const db = await novoBanco();
+  const novo = { codigo: 'TESTE-ALC', nome: 'Teste de alçada', familia_produto: 'OUTROS', natureza_meta: 'FLUXO_PRODUCAO', unidade_medida: 'QUANTIDADE' };
+  const criado = await cadastros.criar(db, 'produtos', novo);
+  assert.equal(criado.respeita_alcada, 1); // produto novo nasce com a trava padrão de 15%
+  assert.equal(criado.percentual_alcada_bp, 1500);
+  await assert.rejects(async () => cadastros.atualizar(db, 'produtos', criado.id, { ...criado, percentual_alcada_bp: '150' }), /entre 0 e 100/);
+  await assert.rejects(async () => cadastros.atualizar(db, 'produtos', criado.id, { ...criado, percentual_alcada_bp: 'abc' }), /entre 0 e 100/);
+
+  const linha = (respeita, pct) => ({ ...novo, respeita_alcada: respeita, percentual_alcada: pct, status: 'ATIVO' });
+  let r = await cadastros.importarCadastro(db, 'produtos', [linha('NAO', '12,5')], { simular: false });
+  assert.equal(r.erros.length, 0, JSON.stringify(r.erros));
+  let atual = await db.get("SELECT respeita_alcada, percentual_alcada_bp FROM produtos WHERE codigo = 'TESTE-ALC'");
+  assert.deepEqual([atual.respeita_alcada, atual.percentual_alcada_bp], [0, 1250]);
+  r = await cadastros.importarCadastro(db, 'produtos', [linha('SIM', '101')], { simular: false });
+  assert.match(r.erros.map((e) => e.mensagem).join(' '), /percentual entre 0 e 100/);
+  // A coluna aparece no layout de importação com o nome sem "_bp" (o arquivo traz o percentual, não pontos-base).
+  const { layoutCadastro } = await import('../src/entidades.js');
+  assert.ok(layoutCadastro('produtos').colunas.some((c) => c.nome === 'percentual_alcada' && c.campo === 'percentual_alcada_bp'));
+});
+
 test('fluxo: agência envia, GRD ajusta, devolve ou valida e o planejamento reabre', async () => {
   const db = await novoBanco();
   const filial = await idFilial(db, '0101');

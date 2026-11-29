@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   largestRemainder, calcularShares, calcularSazonalidade, sugerirDistribuicao, indiceInadimplencia,
-  limitesAlcada, violaLimite, redistribuir, ajustarMeses, soma,
+  limitesAlcada, violaLimite, redistribuir, ajustarMeses, soma, limiteAlcada,
 } from '../shared/engine.js';
 import { parseCentavos, formatarCentavos } from '../shared/numeros.js';
 
@@ -114,6 +114,34 @@ test('redistribuir devolve resíduo quando a alçada não comporta', () => {
   const { ajustados, residuo } = redistribuir(itens, 2000_00, 1500);
   assert.equal(ajustados[1], 1150_00);
   assert.equal(residuo, 350_00);
+});
+
+test('trava de alçada por produto (v2.2): produto sem trava tem ajuste livre', () => {
+  assert.equal(limiteAlcada({ respeita_alcada: 1, percentual_alcada_bp: 1000 }), 1000);
+  assert.equal(limiteAlcada({ respeita_alcada: 0, percentual_alcada_bp: 1000 }), null);
+  assert.equal(limiteAlcada({ respeita_alcada: 1, percentual_alcada_bp: 0 }), 0); // trava de 0%: só a sugestão
+  assert.equal(violaLimite(999_999_00, 100_00, null), false);
+  assert.equal(violaLimite(1, 0, null), false);
+  assert.deepEqual(limitesAlcada(100_00, null), { min: -Infinity, max: Infinity });
+  // Sem trava, o redistribuir fecha tudo de uma vez, proporcional à sugestão.
+  const itens = [
+    { sugerido: 1000_00, ajustado: 500_00, travado: true },
+    { sugerido: 1000_00, ajustado: 1000_00, travado: false },
+    { sugerido: 3000_00, ajustado: 3000_00, travado: false },
+  ];
+  const { ajustados, residuo } = redistribuir(itens, 6000_00, null);
+  assert.equal(residuo, 0);
+  assert.deepEqual(ajustados, [500_00, 1375_00, 4125_00]);
+  // Sem trava e produto que não aceita negativos: o excedente de um grupo travado só tira dos livres até zero; o
+  // resto volta como resíduo (antes ia para −9 milhões num grupo, visto no navegador).
+  const excedente = [
+    { sugerido: 1000_00, ajustado: 2500_00, travado: true },
+    { sugerido: 500_00, ajustado: 500_00, travado: false },
+  ];
+  const semNegativo = redistribuir(excedente, 1500_00, null, 1, { negativos: false });
+  assert.deepEqual(semNegativo.ajustados, [2500_00, 0]);
+  assert.equal(semNegativo.residuo, -1000_00);
+  assert.deepEqual(redistribuir(excedente, 1500_00, null).ajustados, [2500_00, -1000_00]); // produto que aceita negativos
 });
 
 test('ajustarMeses mantém o desenho mensal', () => {

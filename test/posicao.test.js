@@ -197,6 +197,9 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     ALTER TABLE segmentos DROP COLUMN administrativo;
     ALTER TABLE filiais ADD COLUMN segmentada INTEGER NOT NULL DEFAULT 0 CHECK (segmentada IN (0, 1));
     UPDATE filiais SET segmentada = 1 WHERE codigo_filial = '0102';
+    ALTER TABLE produtos DROP COLUMN respeita_alcada;
+    ALTER TABLE produtos DROP COLUMN percentual_alcada_bp;
+    UPDATE ciclos SET percentual_max_variacao_gn_bp = CASE WHEN ano = ${ANO} THEN 1200 ELSE 2000 END;
     PRAGMA user_version = 6;`);
   con.close();
 
@@ -210,7 +213,7 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     console.warn = avisoOriginal;
   }
   try {
-    assert.equal((await db.get('PRAGMA user_version')).user_version, 8);
+    assert.equal((await db.get('PRAGMA user_version')).user_version, 9);
     assert.equal((await db.get('SELECT COUNT(*) AS n FROM posicao_carteira')).n, 0);
     assert.ok(await db.get("SELECT 1 AS x FROM pragma_table_info('posicao_carteira') WHERE name = 'saldo'"));
     assert.ok(!(await db.get("SELECT 1 AS x FROM pragma_table_info('carteiras') WHERE name IN ('qtd_associados_ativos', 'potencial_financeiro_estimado')")));
@@ -231,11 +234,19 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     const comGrupo = (await db.all("SELECT DISTINCT s.codigo FROM grupos_carteira g JOIN segmentos s ON s.id = g.segmento_id JOIN filiais f ON f.id = g.filial_id WHERE f.codigo_filial = '0102' AND g.status = 'ATIVO' ORDER BY s.codigo")).map((l) => l.codigo);
     assert.deepEqual(await atendidos('0102'), comGrupo);
     assert.ok(!(await db.get("SELECT 1 AS x FROM pragma_table_info('filiais') WHERE name = 'segmentada'")));
+    // v2.2: a trava sai do ciclo para o produto. Todos os produtos continuam com a trava, com o percentual do ciclo mais
+    // recente (${ANO}: 12%); o de cada ciclo fica registrado na auditoria.
+    const travas = await db.all('SELECT DISTINCT respeita_alcada, percentual_alcada_bp FROM produtos');
+    assert.deepEqual(travas.map((p) => [p.respeita_alcada, p.percentual_alcada_bp]), [[1, 1200]]);
+    const nota22 = JSON.parse((await db.get("SELECT detalhe FROM auditoria WHERE acao = 'MIGRACAO' AND detalhe LIKE '%2.2.0%'")).detalhe);
+    assert.equal(nota22.percentual_bp, 1200);
+    assert.deepEqual(nota22.percentual_por_ciclo, { [ANO - 1]: 2000, [ANO]: 1200 });
+    assert.equal(nota22.produtos, (await db.get('SELECT COUNT(*) AS n FROM produtos')).n);
   } finally {
     await db.fechar();
   }
   // Abrir de novo não repete a migração.
   const outra = await abrirBanco(arquivo);
-  assert.equal((await outra.get("SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 2); // 2.0 e 2.1
+  assert.equal((await outra.get("SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 3); // 2.0, 2.1 e 2.2
   await outra.fechar();
 });

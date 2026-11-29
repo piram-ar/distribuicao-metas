@@ -1,4 +1,5 @@
-// Tela "Parâmetros do ciclo": trava de alçada, pesos histórico/tamanho, curva de sazonalidade e janela de histórico.
+// Tela "Parâmetros do ciclo": pesos histórico/tamanho, curva de sazonalidade e janela de histórico. A trava de alçada
+// é do cadastro de cada produto desde a v2.2.
 import { get, post, put } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarDataHora } from './ui.js';
 
@@ -31,11 +32,10 @@ export async function telaParametros(raiz, ctx) {
       <p class="sub">${ciclo.atualizado_em ? `Última alteração em ${esc(formatarDataHora(ciclo.atualizado_em))}.` : ''}</p>
 
       <fieldset>
-        <legend>Trava de alçada entre gerentes</legend>
-        <label class="campo">Variação máxima sobre a meta sugerida (±%)
-          <input name="percentual_max_variacao_gn" type="number" min="0" max="100" step="0.5" value="${ciclo.percentual_max_variacao_gn_bp / 100}" required>
-        </label>
-        <p class="ajuda">A agência e o GRD podem alterar a meta anual de cada grupo de carteira em até este percentual, para mais ou para menos. Acima disso a célula fica vermelha e o salvamento é bloqueado. Vale imediatamente para todas as distribuições do ciclo.</p>
+        <legend>Trava de alçada</legend>
+        <p class="ajuda">A trava de alçada é definida em cada produto: <a href="#/cadastros?e=produtos">Cadastros → Produtos e Serviços</a>,
+          campos "Respeita a trava de alçada" e "Trava de alçada (%)". Nos produtos com a trava, a meta anual de cada grupo de carteira
+          só pode variar até o percentual do produto sobre a meta sugerida; nos demais, o ajuste é livre.</p>
       </fieldset>
 
       <fieldset>
@@ -96,7 +96,6 @@ export async function telaParametros(raiz, ctx) {
     e.preventDefault();
     try {
       await put(`/api/ciclos/${ciclo.ano}`, {
-        percentual_max_variacao_gn: form.elements.percentual_max_variacao_gn.value,
         peso_historico: faixa.value,
         peso_associados: faixaAssociados.value,
         meses_historico: Number(form.elements.meses_historico.value),

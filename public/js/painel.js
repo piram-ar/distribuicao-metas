@@ -144,7 +144,7 @@ export async function telaPainel(raiz, ctx) {
       <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas${filtrado ? ' (filtro)' : ''}</span><strong>${dados.resumo.validadas} / ${dados.resumo.agencias}</strong></div>
       <div class="kpi ${dados.resumo.enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${dados.resumo.enviadas}</strong></div>
       <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas${dados.paginas > 1 ? ' (nesta página)' : ''}</span><strong>${fechados} / ${pares}</strong></div>
-      <div class="kpi"><span class="icone i-risco" aria-hidden="true"></span><span>Trava de alçada · pesos histórico / tamanho</span><strong>±${(ciclo.percentual_max_variacao_gn_bp / 100).toLocaleString('pt-BR')}% · ${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
+      <div class="kpi"><span class="icone i-metas" aria-hidden="true"></span><span>Pesos histórico / tamanho</span><strong>${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
         <small>Tamanho: associados ${(ciclo.peso_associados_bp ?? 5000) / 100}% · saldo ${(10000 - (ciclo.peso_associados_bp ?? 5000)) / 100}%</small></div>`;
   }
 

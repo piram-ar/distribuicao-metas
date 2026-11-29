@@ -380,7 +380,7 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   antigo.close();
 
   const db = await abrirBanco(arquivo);
-  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 8);
+  assert.equal((await um(db, 'PRAGMA user_version')).user_version, 9);
   const g = await um(db, 'SELECT * FROM grupos_carteira WHERE id = 1');
   assert.equal(g.gerente_id, 1); // o gerente mais frequente nas carteiras do grupo
   assert.equal(g.segmento_id, 1); // preenchido pelo segmento único das carteiras
@@ -413,10 +413,13 @@ test('migração de um banco SQLite da v1.1 para o modelo por grupo de carteira'
   assert.deepEqual((await db.all("SELECT codigo, extra FROM produtos WHERE codigo IN ('1', '15', '22') ORDER BY id")).map((p) => [p.codigo, p.extra]),
     [['1', 0], ['15', 1], ['22', 1]]);
   assert.ok(await um(db, "SELECT 1 AS x FROM pragma_table_info('posicao_carteira') WHERE name = 'produto_id'"));
+  // v2.2: produtos com a trava de alçada do ciclo mais recente.
+  assert.deepEqual((await db.all('SELECT DISTINCT respeita_alcada, percentual_alcada_bp FROM produtos')).map((p) => [p.respeita_alcada, p.percentual_alcada_bp]),
+    [[1, (await um(db, 'SELECT percentual_max_variacao_gn_bp AS bp FROM ciclos ORDER BY ano DESC LIMIT 1'))?.bp ?? 1500]]);
   // Reabrir não migra de novo e as FKs continuam íntegras.
   await db.fechar();
   const deNovo = await abrirBanco(arquivo);
   assert.equal((await deNovo.all('PRAGMA foreign_key_check')).length, 0);
-  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 3); // 1.2, 2.0 e 2.1
+  assert.equal((await um(deNovo, "SELECT COUNT(*) AS n FROM auditoria WHERE acao = 'MIGRACAO'")).n, 4); // 1.2, 2.0, 2.1 e 2.2
   await deNovo.fechar();
 });

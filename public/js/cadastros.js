@@ -18,6 +18,8 @@ const hoje = () => {
 // Siglas (GRD) ficam como estão.
 const minusculo = (t) => (t === t.toUpperCase() ? t : t.toLowerCase());
 const dataBr = (iso) => (iso ? iso.slice(0, 10).split('-').reverse().join('/') : '');
+// Percentual guardado em pontos-base (1500) → como se digita e se lê ("15", "12,5").
+const percentualDeBp = (bp) => (Number(bp) / 100).toLocaleString('pt-BR', { maximumFractionDigits: 2, useGrouping: false });
 const porNome = (campo) => (a, b) => String(a[campo] ?? '').localeCompare(String(b[campo] ?? ''), 'pt-BR');
 
 export async function telaCadastros(raiz, ctx, params) {
@@ -84,6 +86,7 @@ export async function telaCadastros(raiz, ctx, params) {
       case 'enum': return campo.nome === 'status'
         ? `<span class="selo ${v === 'ATIVO' ? 'selo-ok' : ''}">${esc(campo.opcoes[v])}</span>` : esc(campo.opcoes[v] ?? v ?? '');
       case 'moeda': return esc(formatarComUnidade(v, 'MONETARIO'));
+      case 'percentual': return v === null || v === undefined ? '<span class="muted">—</span>' : esc(`${percentualDeBp(v)}%`);
       case 'booleano': return Number(v) === 1 ? '<span class="selo selo-ok">Sim</span>' : '<span class="muted">Não</span>';
       case 'inteiro': return esc(Number(v ?? 0).toLocaleString('pt-BR'));
       default: return v === null || v === undefined || v === '' ? '<span class="muted">—</span>' : esc(v);
@@ -128,7 +131,7 @@ export async function telaCadastros(raiz, ctx, params) {
     const def = entidades[s.atual];
     const corpo = raiz.querySelector('#cad-corpo');
     const colunas = [...def.campos.filter((c) => c.tipo !== 'textarea' && !c.virtual), ...(def.calculadas ?? [])];
-    const numerica = (c) => ['inteiro', 'moeda'].includes(c.tipo);
+    const numerica = (c) => ['inteiro', 'moeda', 'percentual'].includes(c.tipo);
     // Responsáveis e GRDs: o status tem histórico (desligamento e readmissão com data).
     const comSituacao = Boolean(def.campos.find((c) => c.nome === 'status')?.vinculo);
     const rotuloStatus = (r) => (r.status === 'ATIVO' ? (comSituacao ? 'Desligar' : 'Inativar') : (comSituacao ? 'Readmitir' : 'Reativar'));
@@ -434,6 +437,7 @@ export async function telaCadastros(raiz, ctx, params) {
       if (campo.tipo === 'ref') return codigoRef(campo.ref, v);
       if (campo.tipo === 'lista') return v.map((id) => codigoRef(campo.ref, id)).join(',');
       if (campo.tipo === 'moeda') return formatarValor(v, 'MONETARIO');
+      if (campo.tipo === 'percentual') return percentualDeBp(v);
       if (campo.tipo === 'booleano') return Number(v) === 1 ? 'SIM' : 'NAO';
       return v;
     };
@@ -498,6 +502,9 @@ export async function telaCadastros(raiz, ctx, params) {
         return `<label class="campo">${rotulo}<input name="${campo.nome}" inputmode="decimal" value="${esc(v === '' ? '' : formatarValor(v, 'MONETARIO'))}" ${req}></label>`;
       case 'inteiro':
         return `<label class="campo">${rotulo}<input name="${campo.nome}" type="number" min="0" step="1" value="${esc(v)}" ${req}></label>`;
+      case 'percentual':
+        return `<label class="campo">${rotulo}<input name="${campo.nome}" inputmode="decimal" value="${esc(v === '' || v === null ? '' : percentualDeBp(v))}" ${req}>
+          ${campo.ajuda ? `<small class="ajuda">${esc(campo.ajuda)}</small>` : ''}</label>`;
       case 'booleano':
         return `<div class="campo campo-largo"><label class="check"><input name="${campo.nome}" type="checkbox" value="1"${Number(v) === 1 ? ' checked' : ''}>
           ${esc(campo.rotulo)}</label>${campo.ajuda ? `<small class="ajuda">${esc(campo.ajuda)}</small>` : ''}</div>`;

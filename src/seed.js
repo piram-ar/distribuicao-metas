@@ -249,8 +249,8 @@ export async function popularSeed(db) {
       await db.run(`INSERT INTO posicao_carteira (data_base, carteira_id, produto_id, saldo) VALUES ${lote.map(() => '(?, ?, ?, ?)').join(', ')}`, ...lote.flat());
     }
 
-    await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
-      VALUES (?, 1500, 6000, 4000, 'HISTORICA', 24, ?)`, ANO_CICLO_EXEMPLO, new Date().toISOString());
+    await db.run(`INSERT INTO ciclos (ano, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
+      VALUES (?, 6000, 4000, 'HISTORICA', 24, ?)`, ANO_CICLO_EXEMPLO, new Date().toISOString());
 
     for (const f of Object.keys(filial)) {
       for (const s of Object.keys(seg)) {
@@ -290,8 +290,8 @@ async function simularCicloEmAndamento(db, { filial, seg, gn, an }) {
   const ano = ANO_CICLO_ANDAMENTO;
   const agora = new Date().toISOString();
   const em = (inicio) => ({ inicio, usuario: 'dados de exemplo' });
-  await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
-    VALUES (?, 1500, 6000, 4000, 'HISTORICA', 12, ?)`, ano, agora);
+  await db.run(`INSERT INTO ciclos (ano, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
+    VALUES (?, 6000, 4000, 'HISTORICA', 12, ?)`, ano, agora);
   await db.run(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
     SELECT ?, m.filial_id, m.segmento_id, m.produto_id,
       CASE WHEN p.unidade_medida = 'QUANTIDADE' THEN ROUND(m.valor_meta_anual * 0.92 / 100) * 100 ELSE ROUND(m.valor_meta_anual * 0.92 / 100000) * 100000 END, ?

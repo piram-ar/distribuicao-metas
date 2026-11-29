@@ -131,8 +131,16 @@ export function sugerirDistribuicao(metaAnual, shares, pesosMes, passo = 1) {
   return anuais.map((anual) => ({ anual, meses: largestRemainder(anual, pesosMes, passo) }));
 }
 
-// Faixa permitida pela alçada: sugerido ± floor(|sugerido|·limite), em múltiplos do passo.
+// Trava de alçada do produto (v2.2): o percentual dele em pontos-base, ou null quando o produto não respeita a trava
+// (ajuste livre). Desde a v2.2 é do cadastro do produto, não mais do ciclo.
+export function limiteAlcada(produto) {
+  return Number(produto?.respeita_alcada) === 1 ? Number(produto.percentual_alcada_bp) : null;
+}
+
+// Faixa permitida pela alçada: sugerido ± floor(|sugerido|·limite), em múltiplos do passo. Sem trava (limite null),
+// a faixa é ilimitada.
 export function limitesAlcada(sugerido, limiteBp, passo = 1) {
+  if (limiteBp === null || limiteBp === undefined) return { min: -Infinity, max: Infinity };
   const margem = Number((BigInt(Math.abs(sugerido)) * BigInt(limiteBp)) / 10000n);
   return {
     min: Math.ceil((sugerido - margem) / passo) * passo,
@@ -140,8 +148,9 @@ export function limitesAlcada(sugerido, limiteBp, passo = 1) {
   };
 }
 
-// |ajustado − sugerido| / |sugerido| > limite, em aritmética inteira exata.
+// |ajustado − sugerido| / |sugerido| > limite, em aritmética inteira exata. Sem trava (limite null), nunca viola.
 export function violaLimite(ajustado, sugerido, limiteBp) {
+  if (limiteBp === null || limiteBp === undefined) return false;
   if (sugerido === 0) return ajustado !== 0;
   return BigInt(Math.abs(ajustado - sugerido)) * 10000n > BigInt(Math.abs(sugerido)) * BigInt(limiteBp);
 }
@@ -153,11 +162,16 @@ export function variacaoPercentual(ajustado, sugerido) {
 
 // Reparte a diferença (meta − total ajustado) entre as carteiras não travadas,
 // proporcionalmente à meta sugerida, sem ultrapassar a alçada de nenhuma delas.
-// Carteiras livres que já estão fora da alçada são trazidas de volta à faixa.
+// Carteiras livres que já estão fora da alçada são trazidas de volta à faixa. Sem trava (limite null), reparte
+// tudo, proporcional à sugestão. `negativos: false` (produto que não aceita números negativos): nenhum grupo fica
+// abaixo de zero; antes da v2.2 a alçada (até ±100%) já garantia isso, mas o produto sem trava não tem esse limite.
 // Retorna os novos anuais e o resíduo que não coube (0 quando fechou).
-export function redistribuir(itens, meta, limiteBp, passo = 1) {
+export function redistribuir(itens, meta, limiteBp, passo = 1, { negativos = true } = {}) {
   const novos = itens.map((it) => it.ajustado);
-  const lim = itens.map((it) => limitesAlcada(it.sugerido, limiteBp, passo));
+  const lim = itens.map((it) => {
+    const faixa = limitesAlcada(it.sugerido, limiteBp, passo);
+    return negativos ? faixa : { min: Math.max(faixa.min, 0), max: Math.max(faixa.max, 0) };
+  });
   const livres = itens.map((_, i) => i).filter((i) => !itens[i].travado);
   for (const i of livres) novos[i] = Math.min(Math.max(novos[i], lim[i].min), lim[i].max);
 

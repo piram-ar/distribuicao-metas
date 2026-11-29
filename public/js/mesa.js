@@ -7,6 +7,7 @@ import {
 } from './ui.js';
 import {
   MESES, soma, passoDaUnidade, violaLimite, variacaoPercentual, limitesAlcada, redistribuir, ajustarMesesDesde, aceitaNegativo,
+  limiteAlcada,
 } from '../shared/engine.js';
 import { parseCentavos } from '../shared/numeros.js';
 
@@ -105,11 +106,14 @@ export async function telaMesa(raiz, ctx, params) {
 
   function situacaoPar(p) {
     if (p.erro) return { classe: 'erro', texto: 'Indisponível', titulo: p.erro };
-    if (p.violacoes) return { classe: 'violacao', texto: `${p.violacoes} fora da alçada`, titulo: 'Há grupos com variação acima do limite.' };
+    if (p.violacoes) return { classe: 'violacao', texto: `${p.violacoes} fora da alçada`, titulo: `Há grupos com variação acima da trava do produto (±${p.alcada_bp / 100}%).` };
     if (p.desatualizada) return { classe: 'alerta', texto: 'Estrutura mudou', titulo: 'A estrutura de grupos e carteiras mudou após a geração: regere ou repactue.' };
     if (p.delta > 0) return { classe: 'falta', texto: `Saldo ${formatarValor(p.delta, p.unidade_medida)}`, titulo: 'Ainda falta distribuir.' };
     if (p.delta < 0) return { classe: 'excesso', texto: `Excedente ${formatarValor(-p.delta, p.unidade_medida)}`, titulo: 'Distribuído acima da meta.' };
-    return { classe: 'ok', texto: 'Fechado', titulo: 'Soma igual à meta da Matriz e dentro da alçada.' };
+    return {
+      classe: 'ok', texto: 'Fechado',
+      titulo: p.alcada_bp === null ? 'Soma igual à meta da Matriz (produto sem trava de alçada).' : 'Soma igual à meta da Matriz e dentro da alçada.',
+    };
   }
 
   function acoesFluxo(r) {
@@ -288,7 +292,9 @@ export async function telaMesa(raiz, ctx, params) {
   function somenteLeitura() { return !podeEditarNaEtapa(); }
   function fmt(v) { return formatarValor(v, s.dist.produto.unidade_medida); }
   function fmtU(v) { return formatarComUnidade(v, s.dist.produto.unidade_medida); }
-  function limiteBp() { return s.dist.ciclo.percentual_max_variacao_gn_bp; }
+  // Trava de alçada do produto (v2.2): pontos-base, ou null quando o produto não respeita a trava (ajuste livre).
+  function limiteBp() { return limiteAlcada(s.dist.produto); }
+  const textoAlcada = () => (limiteBp() === null ? 'sem trava (ajuste livre)' : `±${(limiteBp() / 100).toLocaleString('pt-BR')}% por grupo`);
 
   function lerEntrada(texto) {
     if (String(texto).trim() === '') return 0;
@@ -337,7 +343,9 @@ export async function telaMesa(raiz, ctx, params) {
       <div class="mesa-cab">
         <div>
           <h2>${esc(d.segmento.nome)} · ${esc(d.produto.nome)}</h2>
-          <p class="sub">${esc(natureza)} Alçada: ±${(limiteBp() / 100).toLocaleString('pt-BR')}% sobre a meta sugerida de cada grupo.
+          <p class="sub">${esc(natureza)} ${limiteBp() === null
+            ? 'Produto sem trava de alçada: o ajuste de cada grupo é livre.'
+            : `Alçada do produto: ±${(limiteBp() / 100).toLocaleString('pt-BR')}% sobre a meta sugerida de cada grupo.`}
             ${ro ? `<strong>Somente leitura (${esc(motivoLeitura())}).</strong>` : ''}</p>
         </div>
         <div class="filtros">
@@ -593,9 +601,9 @@ export async function telaMesa(raiz, ctx, params) {
     c.delta.textContent = fmtU(delta);
     c['delta-box'].className = `conc-item conc-delta ${delta === 0 ? 'ok' : delta > 0 ? 'falta' : 'excesso'}`;
     c['delta-txt'].textContent = delta === 0 ? 'Fechado: soma igual à meta' : delta > 0 ? 'Falta distribuir' : 'Distribuído acima da meta';
-    c.alcada.textContent = violacoes ? `${violacoes} violação(ões)` : 'Dentro do limite';
+    c.alcada.textContent = lim === null ? 'Livre' : violacoes ? `${violacoes} violação(ões)` : 'Dentro do limite';
     c['alcada-box'].className = `conc-item ${violacoes ? 'excesso' : 'ok'}`;
-    c['alcada-txt'].textContent = `±${(lim / 100).toLocaleString('pt-BR')}% por grupo`;
+    c['alcada-txt'].textContent = textoAlcada();
 
     s.refs.alertas.hidden = violacoes === 0;
     s.refs.alertas.innerHTML = violacoes ? `<strong>Salvamento bloqueado: ${violacoes} grupo(s) fora da alçada.</strong><ul>${violadas.map((it) => {
@@ -619,7 +627,7 @@ export async function telaMesa(raiz, ctx, params) {
     const lim = limiteBp();
     const { ajustados, residuo } = redistribuir(
       s.itens.map((i) => ({ sugerido: i.sugerido_anual, ajustado: i.ajustado, travado: i.travado })),
-      s.dist.meta_anual, lim, s.passo);
+      s.dist.meta_anual, lim, s.passo, { negativos: aceitaNegativo(s.dist.produto) });
     s.itens.forEach((it, k) => {
       if (ajustados[k] !== it.ajustado) it.meses = ajustarMesesDesde(it.meses, ajustados[k], s.dist.sazonalidade.pesos, s.dist.mes_inicio, s.passo);
     });
@@ -627,7 +635,9 @@ export async function telaMesa(raiz, ctx, params) {
     recalcular();
     if (residuo === 0) toast('Diferença redistribuída: soma igual à meta da Matriz.', 'sucesso');
     else {
-      toast(`Restou ${fmtU(residuo)} que não cabe na alçada dos grupos livres. Destrave grupos ou ajuste manualmente.`, 'alerta', 8000);
+      toast(lim === null
+        ? `Restou ${fmtU(residuo)} que não cabe nos grupos livres sem deixá-los negativos. Destrave grupos ou ajuste manualmente.`
+        : `Restou ${fmtU(residuo)} que não cabe na alçada dos grupos livres. Destrave grupos ou ajuste manualmente.`, 'alerta', 8000);
     }
   }
 

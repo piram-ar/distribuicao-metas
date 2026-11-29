@@ -138,12 +138,16 @@ A "Memória de cálculo" na Mesa mostra $H_g$, as participações em saldo e em 
 
 ## Regras de governança
 
-- **Alçada:** a meta anual de cada grupo pode variar até ±`percentual_max_variacao_gn` sobre a sugerida. Fora
-  disso a célula fica vermelha e o salvamento é bloqueado (no cliente e no servidor).
+- **Alçada (por produto, desde a v2.2):** no cadastro de cada produto, "Respeita a trava de alçada" e "Trava de alçada
+  (%)" (padrão 15%; na importação, `respeita_alcada` SIM/NAO e `percentual_alcada`, ex.: 15 ou 12,5). Nos produtos com a
+  trava, a meta anual de cada grupo pode variar até esse percentual sobre a sugerida; fora disso a célula fica vermelha
+  e o salvamento é bloqueado (no cliente e no servidor). Nos produtos sem a trava o ajuste é livre. A trava não é mais
+  um parâmetro do ciclo.
 - **Soma zero:** o rascunho pode ser salvo com saldo, mas o envio e a validação exigem que, em todos os pares
   da agência, o total distribuído seja exatamente a meta da Matriz, sem violações e com a estrutura de grupos atualizada.
 - **Redistribuir diferença:** rateia o saldo entre os grupos não travados (🔓), proporcional à sugestão e
-  limitado à alçada de cada um. Grupos editados manualmente ficam travados automaticamente.
+  limitado à alçada de cada um (sem limite no produto sem trava). Num produto que não aceita números negativos, nenhum
+  grupo fica abaixo de zero: o que não couber fica como saldo. Grupos editados manualmente ficam travados automaticamente.
 - **Fluxo da agência no ciclo:** *Rascunho* (agência distribui; o GRD também pode ajustar) → *Enviada* (só o GRD
   ajusta, valida ou devolve com motivo) → *Validada* (bloqueia edição, regeração e reimportação de metas até o
   planejamento reabrir). O GRD pode validar direto um rascunho — inclusive a sugestão do modelo sem ajustes.

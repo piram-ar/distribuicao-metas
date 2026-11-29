@@ -13,8 +13,9 @@ import { CODIGOS_REFERENCIA, PRODUTOS_REFERENCIA } from '../shared/produtos-refe
 // negócios como responsáveis do grupo, e produto que aceita números negativos); 5 = v1.8.0 (repactuação da
 // distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada); 7 = v2.0.0 (posição da carteira
 // por produto, produto extra, peso associados × saldo; carteira sem associados e potencial); 8 = v2.1.0 (segmentos
-// atendidos pela agência e segmento administrativo, no lugar da agência segmentada).
-export const VERSAO_ESQUEMA = 8;
+// atendidos pela agência e segmento administrativo, no lugar da agência segmentada); 9 = v2.2.0 (trava de alçada por
+// produto, no lugar do percentual único do ciclo).
+export const VERSAO_ESQUEMA = 9;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -235,9 +236,13 @@ CREATE TABLE IF NOT EXISTS produtos (
   unidade_medida  TEXT NOT NULL CHECK (unidade_medida IN ('MONETARIO', 'QUANTIDADE', 'PERCENTUAL')),
   status          TEXT NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO')),
   aceita_negativo INTEGER NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1)),
-  extra           INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))
+  extra           INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1)),
+  respeita_alcada      INTEGER NOT NULL DEFAULT 1 CHECK (respeita_alcada IN (0, 1)),
+  percentual_alcada_bp INTEGER NOT NULL DEFAULT 1500 CHECK (percentual_alcada_bp BETWEEN 0 AND 10000)
 );
 
+-- percentual_max_variacao_gn_bp: sem uso desde a v2.2 (a trava passou para o produto). Fica no banco para uma volta
+-- à v2.1.x (metas-atualizar --voltar) funcionar no SQLite; no MySQL a v2.1.x recusa o esquema mais novo de qualquer jeito.
 CREATE TABLE IF NOT EXISTS ciclos (
   id                            INTEGER PRIMARY KEY,
   ano                           INTEGER NOT NULL UNIQUE CHECK (ano BETWEEN 2000 AND 2100),
@@ -452,6 +457,8 @@ const COLUNAS_NOVAS = [
   ['distribuicoes', 'versao', 'INTEGER NOT NULL DEFAULT 1'],
   ['segmentos', 'administrativo', 'INTEGER NOT NULL DEFAULT 0 CHECK (administrativo IN (0, 1))'],
   ['produtos', 'extra', 'INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))'],
+  ['produtos', 'respeita_alcada', 'INTEGER NOT NULL DEFAULT 1 CHECK (respeita_alcada IN (0, 1))'],
+  ['produtos', 'percentual_alcada_bp', 'INTEGER NOT NULL DEFAULT 1500 CHECK (percentual_alcada_bp BETWEEN 0 AND 10000)'],
   ['ciclos', 'peso_associados_bp', 'INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
   ['distribuicao_itens', 'share_saldo', 'REAL'],
   ['distribuicao_itens', 'share_associados', 'REAL'],
@@ -767,6 +774,36 @@ function migrarParaV8(con, bancoExistente) {
   }
 }
 
+// v2.2: a trava de alçada passa do ciclo para o produto. Todo produto continua com a trava (respeita_alcada = 1,
+// padrão da coluna) e recebe o percentual do ciclo mais recente; nada muda até o planejamento editar o cadastro.
+// Também usada pelo MySQL (src/db-mysql.js).
+export const ALCADA_DOS_PRODUTOS_V22 = {
+  ciclos: 'SELECT ano, percentual_max_variacao_gn_bp AS bp FROM ciclos ORDER BY ano DESC',
+  copiar: 'UPDATE produtos SET respeita_alcada = 1, percentual_alcada_bp = ?',
+  nota: 'A trava de alçada passa a ser por produto (cadastro do produto): todos os produtos continuam com a trava, com o percentual do ciclo mais recente.',
+};
+
+function migrarParaV9(con, bancoExistente) {
+  if (!bancoExistente) return;
+  con.exec('BEGIN');
+  try {
+    const ciclos = con.prepare(ALCADA_DOS_PRODUTOS_V22.ciclos).all();
+    let produtos = 0;
+    if (ciclos.length) produtos = Number(con.prepare(ALCADA_DOS_PRODUTOS_V22.copiar).run(ciclos[0].bp).changes);
+    con.prepare("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)").run(new Date().toISOString(), JSON.stringify({
+      versao: '2.2.0',
+      nota: ALCADA_DOS_PRODUTOS_V22.nota,
+      percentual_bp: ciclos[0]?.bp ?? 1500,
+      percentual_por_ciclo: Object.fromEntries(ciclos.map((c) => [c.ano, c.bp])),
+      produtos,
+    }));
+    con.exec('COMMIT');
+  } catch (erro) {
+    con.exec('ROLLBACK');
+    throw erro;
+  }
+}
+
 export function abrirSqlite(arquivo) {
   if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const con = new DatabaseSync(arquivo);
@@ -793,6 +830,7 @@ export function abrirSqlite(arquivo) {
   }
   if (con.prepare('PRAGMA user_version').get().user_version < 7) migrarParaV7(con, posicoesDescartadas, bancoExistente);
   if (con.prepare('PRAGMA user_version').get().user_version < 8) migrarParaV8(con, bancoExistente);
+  if (con.prepare('PRAGMA user_version').get().user_version < 9) migrarParaV9(con, bancoExistente);
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }

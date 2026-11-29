@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO, CONSULTA_PRODUTOS_REFERENCIA, planoProdutosReferencia, avisoConflitoReferencia,
-  SEGMENTOS_DAS_AGENCIAS_V21,
+  SEGMENTOS_DAS_AGENCIAS_V21, ALCADA_DOS_PRODUTOS_V22,
 } from './db-sqlite.js';
 import { CODIGOS_REFERENCIA } from '../shared/produtos-referencia.js';
 import { PAPEIS } from './entidades.js';
@@ -15,8 +15,9 @@ import { PAPEIS } from './entidades.js';
 // 3 = v1.7.0 (assistentes e promotores de negócios como responsáveis do grupo; produto que aceita negativos);
 // 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada);
 // 6 = v2.0.0 (posição da carteira por produto, produto extra, peso associados × saldo; carteira sem associados e
-// potencial); 7 = v2.1.0 (segmentos atendidos pela agência e segmento administrativo, no lugar da agência segmentada).
-export const VERSAO_ESQUEMA_MYSQL = 7;
+// potencial); 7 = v2.1.0 (segmentos atendidos pela agência e segmento administrativo, no lugar da agência segmentada);
+// 8 = v2.2.0 (trava de alçada por produto, no lugar do percentual único do ciclo).
+export const VERSAO_ESQUEMA_MYSQL = 8;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -29,6 +30,11 @@ const TABELA = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci
 const STATUS = "status VARCHAR(10) NOT NULL DEFAULT 'ATIVO' CHECK (status IN ('ATIVO', 'INATIVO'))";
 const ACEITA_NEGATIVO = 'aceita_negativo TINYINT NOT NULL DEFAULT 0 CHECK (aceita_negativo IN (0, 1))';
 const ADMINISTRATIVO = 'administrativo TINYINT NOT NULL DEFAULT 0 CHECK (administrativo IN (0, 1))';
+// Trava de alçada do produto (v2.2): no CREATE e no passo 8 de prepararEsquema.
+const ALCADA_V22 = [
+  'respeita_alcada TINYINT NOT NULL DEFAULT 1 CHECK (respeita_alcada IN (0, 1))',
+  'percentual_alcada_bp INT NOT NULL DEFAULT 1500 CHECK (percentual_alcada_bp BETWEEN 0 AND 10000)',
+];
 // Colunas da repactuação (v1.8) em distribuicoes: no CREATE e no passo 4 de prepararEsquema.
 const REPACTUACAO_V18 = ['mes_inicio INT NOT NULL DEFAULT 1 CHECK (mes_inicio BETWEEN 1 AND 12)', 'versao INT NOT NULL DEFAULT 1'];
 // Colunas da v2.0: no CREATE e no passo 6 de prepararEsquema ([tabela, definição]).
@@ -211,8 +217,10 @@ export const ESQUEMA_MYSQL = [
   ${STATUS},
   ${ACEITA_NEGATIVO},
   ${colunasV20('produtos')}
+  ${ALCADA_V22.map((d) => `${d},`).join(' ')}
   UNIQUE KEY codigo (codigo)
 ) ${TABELA}`],
+  // percentual_max_variacao_gn_bp: sem uso desde a v2.2 (a trava passou para o produto).
   ['ciclos', `CREATE TABLE IF NOT EXISTS ciclos (
   id INT AUTO_INCREMENT PRIMARY KEY,
   ano INT NOT NULL CHECK (ano BETWEEN 2000 AND 2100),
@@ -632,6 +640,26 @@ async function prepararEsquema(pool, log) {
             versao: '2.1.0',
             nota: 'A agência passa a declarar os segmentos que atende (no lugar de "agência segmentada"); segmento pode ser administrativo.',
             segmentos_vinculados: ligacoes,
+          })]);
+        }
+        // Versão 8 (v2.2): trava de alçada por produto. Todo produto continua com a trava e recebe o percentual do
+        // ciclo mais recente (mesma regra do SQLite, ALCADA_DOS_PRODUTOS_V22).
+        for (const definicao of ALCADA_V22) {
+          const nome = definicao.split(' ')[0];
+          if (!(await existe(con, 'columns', `table_name = 'produtos' AND column_name = '${nome}'`))) {
+            await con.query(`ALTER TABLE produtos ADD COLUMN ${definicao}`);
+          }
+        }
+        if (registro && registro.versao < 8) {
+          const [ciclos] = await con.query(ALCADA_DOS_PRODUTOS_V22.ciclos);
+          let produtos = 0;
+          if (ciclos.length) produtos = (await con.query(ALCADA_DOS_PRODUTOS_V22.copiar, [ciclos[0].bp]))[0].affectedRows;
+          await con.query("INSERT INTO auditoria (em, usuario, acao, detalhe) VALUES (?, 'sistema', 'MIGRACAO', ?)", [agora, JSON.stringify({
+            versao: '2.2.0',
+            nota: ALCADA_DOS_PRODUTOS_V22.nota,
+            percentual_bp: ciclos[0]?.bp ?? 1500,
+            percentual_por_ciclo: Object.fromEntries(ciclos.map((c) => [c.ano, c.bp])),
+            produtos,
           })]);
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)

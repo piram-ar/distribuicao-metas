@@ -3,6 +3,42 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.2.0 — 28/11/2026 · Trava de alçada por produto
+
+Pedido: remover a trava de percentual máximo de movimentação; como alternativa, marcar no cadastro os produtos que a
+respeitam.
+
+Decisões do usuário:
+- **Na atualização, todos os produtos continuam com a trava** (opção recomendada): nada muda no dia; o planejamento
+  desmarca os produtos que devem ficar livres.
+- **Um percentual por produto** (no lugar do percentual único do ciclo).
+
+Entregue:
+- **Cadastro do produto:** "Respeita a trava de alçada" (padrão sim) e "Trava de alçada (%)" (padrão 15%). Na
+  importação, `respeita_alcada` (SIM/NAO) e `percentual_alcada` (ex.: 15 ou 12,5). Para isso nasceu o tipo de campo
+  `percentual`, guardado em pontos-base como os demais percentuais.
+- **Mesa:** a trava vem do produto. No produto sem trava o ajuste é livre: nada fica vermelho, o salvar não bloqueia,
+  e o grupo não gera pendência de alçada. O cabeçalho e o painel de conciliação dizem qual trava vale ("±15% por grupo"
+  ou "Livre").
+- **Parâmetros do ciclo:** o campo da trava saiu e foi trocado por um texto que aponta para o cadastro de produtos. O
+  Painel deixou de mostrar a trava no indicador de pesos.
+- **Banco:** SQLite esquema 9, MySQL esquema 8. A migração dá a todos os produtos a trava, com o percentual do ciclo
+  mais recente, e registra na auditoria (`MIGRACAO` 2.2.0) o percentual de cada ciclo.
+  `ciclos.percentual_max_variacao_gn_bp` ficou no banco sem uso, para uma volta à v2.1.x (`metas-atualizar --voltar`)
+  funcionar no SQLite; no MySQL a v2.1.x recusa o esquema mais novo.
+
+Achado no navegador e corrigido:
+- Sem a trava, o "Redistribuir diferença" deixava grupos negativos num produto que não aceita negativos. No teste, o
+  saldo de um grupo editado para o dobro foi todo para o outro grupo, que ficou em −R$ 9,8 milhões. A alçada (até
+  ±100%) evitava isso por acaso.
+- Agora o `redistribuir` recebe `{ negativos: aceitaNegativo(produto) }`: o piso de cada grupo é zero, e o que não
+  couber fica como saldo, com aviso.
+- O formulário de cadastro estica a caixa ao lado de um campo com texto de ajuda (`.campo` sem `align-content`).
+  Corrigido para todos os formulários.
+
+Comportamento a saber: mudar a trava de um produto vale na hora para as distribuições já gravadas. Ao ligar a trava
+de novo, ou ao reduzir o percentual, os grupos que ficaram fora dela passam a aparecer como pendência.
+
 ## v2.1.1 — 24/11/2026 · Correção da tela de Cadastros em produção
 
 Relato: com a v2.1.0 em produção, a tela de Cadastros falhava com "can't access lexical declaration 'referenciados'

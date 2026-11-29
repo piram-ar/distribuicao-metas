@@ -290,7 +290,7 @@ nesta ordem, porque cada cadastro referencia os anteriores. Em cada tela de **Ca
 | 8 | Importação de dados → Histórico de Movimentação | 12 a 24 meses de realizado por carteira |
 | 9 | Importação de dados → Posição Atual da Carteira | Baseline de associados e volume |
 | 10 | Importação de dados → Metas Anuais da Matriz | Cria o ciclo automaticamente |
-| 11 | Parâmetros do ciclo | Alçada, pesos e curva de sazonalidade |
+| 11 | Parâmetros do ciclo | Pesos e curva de sazonalidade (a trava de alçada fica no cadastro de cada produto) |
 | 12 | Usuários e acessos | Planejadores de agência (com as agências) e GRDs (com o cadastro de GRD) |
 
 Na carga inicial, informe a coluna `data_vigencia` com o início real dos vínculos (ex.: o primeiro mês do

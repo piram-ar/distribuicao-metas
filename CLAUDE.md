@@ -141,10 +141,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 8); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
+  (`VERSAO_ESQUEMA`, hoje 9); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
   `migrarParaV2`); coluna cuja CHECK só cita ela mesma sai com `ALTER TABLE … DROP COLUMN` (ver `migrarParaV7` e `migrarParaV8`).
   MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 7); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 8); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -229,6 +229,16 @@ usuário (a SPA não recarrega só com mudança de hash).
   menor que o `mes_inicio` atual. Regerar uma distribuição repactuada refaz só a partir de `mes_inicio`, sem nova
   versão. Salvar recusa mudança em mês pactuado; no navegador, `ajustarMesesDesde` (`shared/engine.js`) mexe só nos
   meses a partir de `mes_inicio`.
+- Trava de alçada por produto (v2.2, no lugar do percentual único do ciclo): `produtos.respeita_alcada` (padrão 1) e
+  `percentual_alcada_bp` (padrão 1500; campo do tipo `percentual`, que o formulário e a importação leem como "15" ou
+  "12,5" e guardam em pontos-base; na importação a coluna é `percentual_alcada`). `limiteAlcada(produto)` em
+  `shared/engine.js` dá o limite ou `null` (sem trava: `violaLimite` nunca acusa e `limitesAlcada` é ilimitado). Vale no
+  salvar da Mesa (servidor), nas pendências (`resumoFilial`, `par.alcada_bp`) e na digitação. Sem trava, o
+  `redistribuir` recebe `{ negativos: aceitaNegativo(produto) }`: o piso de zero, que antes vinha da alçada, passou a
+  ser explícito. Mudar a trava vale na hora para as distribuições gravadas (inclusive acusando grupos que ficaram fora
+  dela). A migração 2.2 deu a todos os produtos a trava com o percentual do ciclo mais recente (decisão do usuário,
+  28/11/2026: nada muda na atualização); `ciclos.percentual_max_variacao_gn_bp` ficou no banco sem uso, para uma volta
+  à v2.1.x no SQLite.
 - Valores negativos (v1.7): `aceitaNegativo(produto)` em `shared/engine.js`. Estoque/Saldo sempre aceita;
   Fluxo/Produção só com `produtos.aceita_negativo = 1` (caixa no cadastro; na importação, SIM/NAO). Vale na
   importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
@@ -388,7 +398,7 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6) e a v2.1.0 (esquema 7) não rodaram num MySQL**: o MySQL portátil não estava
+  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6), a v2.1.0 (esquema 7) e a v2.2.0 (esquema 8) não rodaram num MySQL**: o MySQL portátil não estava
   mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; desde a v2.1 só as da página (10, 20 ou 50), mas com latência alta até o MySQL uma página de 50 ainda pode demorar.

@@ -62,10 +62,9 @@ function bp(valor, nome) {
   return Math.round(n * 100);
 }
 
+// A trava de alçada saiu do ciclo na v2.2: é do cadastro do produto (percentual_max_variacao_gn_bp fica sem uso).
 function dadosCiclo(corpo, base = {}) {
   const ciclo = {
-    percentual_max_variacao_gn_bp: corpo.percentual_max_variacao_gn !== undefined
-      ? bp(corpo.percentual_max_variacao_gn, 'Trava de alçada') : base.percentual_max_variacao_gn_bp ?? 1500,
     peso_historico_bp: corpo.peso_historico !== undefined ? bp(corpo.peso_historico, 'Peso do histórico') : base.peso_historico_bp ?? 6000,
     peso_associados_bp: corpo.peso_associados !== undefined ? bp(corpo.peso_associados, 'Peso dos associados') : base.peso_associados_bp ?? 5000,
     curva_sazonalidade: corpo.curva_sazonalidade ?? base.curva_sazonalidade ?? 'HISTORICA',
@@ -192,9 +191,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     if (await db.get('SELECT 1 FROM ciclos WHERE ano = ?', ano)) throw new ErroNegocio(409, `O ciclo ${ano} já existe.`);
     const base = corpo.copiar_de ? await db.get('SELECT * FROM ciclos WHERE ano = ?', Number(corpo.copiar_de)) : {};
     const c = dadosCiclo(corpo, base || {});
-    await db.run(`INSERT INTO ciclos (ano, percentual_max_variacao_gn_bp, peso_historico_bp, peso_tamanho_carteira_bp, peso_associados_bp,
+    await db.run(`INSERT INTO ciclos (ano, peso_historico_bp, peso_tamanho_carteira_bp, peso_associados_bp,
         curva_sazonalidade, meses_historico, atualizado_em)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ano, c.percentual_max_variacao_gn_bp, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.peso_associados_bp,
+      VALUES (?, ?, ?, ?, ?, ?, ?)`, ano, c.peso_historico_bp, c.peso_tamanho_carteira_bp, c.peso_associados_bp,
     c.curva_sazonalidade, c.meses_historico, new Date().toISOString());
     return mesa.obterCiclo(db, ano);
   });
@@ -202,8 +201,8 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     const ano = inteiro(p.ano, 'ano');
     const atual = await mesa.obterCiclo(db, ano);
     const c = dadosCiclo(corpo, atual);
-    await db.run(`UPDATE ciclos SET percentual_max_variacao_gn_bp = ?, peso_historico_bp = ?, peso_tamanho_carteira_bp = ?, peso_associados_bp = ?,
-      curva_sazonalidade = ?, meses_historico = ?, atualizado_em = ? WHERE ano = ?`, c.percentual_max_variacao_gn_bp, c.peso_historico_bp,
+    await db.run(`UPDATE ciclos SET peso_historico_bp = ?, peso_tamanho_carteira_bp = ?, peso_associados_bp = ?,
+      curva_sazonalidade = ?, meses_historico = ?, atualizado_em = ? WHERE ano = ?`, c.peso_historico_bp,
     c.peso_tamanho_carteira_bp, c.peso_associados_bp, c.curva_sazonalidade, c.meses_historico, new Date().toISOString(), ano);
     return mesa.obterCiclo(db, ano);
   });

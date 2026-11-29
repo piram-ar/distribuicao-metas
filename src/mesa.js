@@ -5,7 +5,7 @@ import { transacao } from './db.js';
 import { pode } from './acesso.js';
 import {
   calcularShares, calcularSazonalidade, sugerirDistribuicao, violaLimite, passoDaUnidade, somarAnoMes, soma, aceitaNegativo, MESES,
-  indiceInadimplencia,
+  indiceInadimplencia, limiteAlcada,
 } from '../shared/engine.js';
 import { CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '../shared/produtos-referencia.js';
 import { formatarComUnidade } from '../shared/numeros.js';
@@ -436,17 +436,18 @@ export async function regerarDistribuicao(db, ano, filialId, segmentoId, produto
   return carregarDistribuicao(db, ano, filialId, segmentoId, produtoId);
 }
 
-// Grava os meses ajustados. A trava de alçada bloqueia o salvamento;
-// a soma zero é exigida apenas no envio/validação (o rascunho pode ficar com saldo).
+// Grava os meses ajustados. A trava de alçada do produto (v2.2; produto sem trava = ajuste livre) bloqueia o
+// salvamento; a soma zero é exigida apenas no envio/validação (o rascunho pode ficar com saldo).
 export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = null } = {}) {
   const dist = await db.get('SELECT * FROM distribuicoes WHERE id = ?', distId);
   if (!dist) throw new ErroNegocio(404, 'Distribuição não encontrada.');
   await exigirEdicao(db, dist.ano_ciclo, dist.filial_id, usuario);
   if (!Array.isArray(itensEntrada) || !itensEntrada.length) throw new ErroNegocio(400, 'Nenhum item enviado.');
-  const ciclo = await obterCiclo(db, dist.ano_ciclo);
+  await obterCiclo(db, dist.ano_ciclo);
   const produto = await db.get('SELECT * FROM produtos WHERE id = ?', dist.produto_id);
   const passo = passoDaUnidade(produto.unidade_medida);
   const negativos = aceitaNegativo(produto);
+  const limite = limiteAlcada(produto);
   const itens = new Map((await itensComMeses(db, distId)).map((i) => [i.grupo_carteira_id, i]));
 
   const violacoes = [];
@@ -466,12 +467,12 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
         + `(distribuição repactuada a partir de ${MESES[dist.mes_inicio - 1]}).`);
     }
     const anual = soma(meses);
-    if (violaLimite(anual, item.meta_sugerida_anual, ciclo.percentual_max_variacao_gn_bp)) {
+    if (violaLimite(anual, item.meta_sugerida_anual, limite)) {
       violacoes.push({ grupo: item.grupo_nome, sugerido: item.meta_sugerida_anual, ajustado: anual });
     }
   }
   if (violacoes.length) {
-    throw new ErroNegocio(422, `${violacoes.length} grupo(s) excedem a alçada de ±${ciclo.percentual_max_variacao_gn_bp / 100}% sobre a meta sugerida.`, violacoes);
+    throw new ErroNegocio(422, `${violacoes.length} grupo(s) excedem a alçada de ±${limite / 100}% do produto ${produto.codigo} sobre a meta sugerida.`, violacoes);
   }
 
   await transacao(db, async () => {
@@ -483,11 +484,11 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
     }
     await db.run('UPDATE distribuicoes SET atualizada_em = ? WHERE id = ?', agora(), distId);
   });
-  return situacaoDistribuicao(db, dist, ciclo);
+  return situacaoDistribuicao(db, dist, limite);
 }
 
-// Totais e pendências de uma distribuição gravada.
-async function situacaoDistribuicao(db, dist, ciclo) {
+// Totais e pendências de uma distribuição gravada. `limite` = trava de alçada do produto (null = sem trava).
+async function situacaoDistribuicao(db, dist, limite) {
   const meta = await buscarMeta(db, dist.ano_ciclo, dist.filial_id, dist.segmento_id, dist.produto_id);
   const linhas = await db.all(`SELECT i.grupo_carteira_id, i.meta_sugerida_anual AS sugerido, SUM(m.valor_ajustado) AS ajustado
     FROM distribuicao_itens i JOIN distribuicao_mensal m ON m.item_id = i.id
@@ -499,7 +500,7 @@ async function situacaoDistribuicao(db, dist, ciclo) {
     meta: metaAnual,
     distribuido,
     delta: metaAnual - distribuido,
-    violacoes: linhas.filter((l) => violaLimite(l.ajustado, l.sugerido, ciclo.percentual_max_variacao_gn_bp)).length,
+    violacoes: linhas.filter((l) => violaLimite(l.ajustado, l.sugerido, limite)).length,
     grupos: linhas.length,
     atualizada_em: dist.atualizada_em,
   };
@@ -514,7 +515,7 @@ export async function resumoFilial(db, ano, filialId) {
   const fluxo = await fluxoDaFilial(db, ano, filialId);
   const grd = filial.grd_id ? await db.get('SELECT id, matricula, nome FROM grds WHERE id = ?', filial.grd_id) : null;
   const metas = await db.all(`SELECT m.*, s.codigo AS segmento_codigo, s.nome AS segmento_nome,
-      p.codigo AS produto_codigo, p.nome AS produto_nome, p.unidade_medida, p.natureza_meta
+      p.codigo AS produto_codigo, p.nome AS produto_nome, p.unidade_medida, p.natureza_meta, p.respeita_alcada, p.percentual_alcada_bp
     FROM metas_matriz m JOIN segmentos s ON s.id = m.segmento_id JOIN produtos p ON p.id = m.produto_id
     WHERE m.ano_ciclo = ? AND m.filial_id = ? ORDER BY s.nome, p.nome`, ano, filialId);
 
@@ -523,7 +524,7 @@ export async function resumoFilial(db, ano, filialId) {
     const par = {
       segmento_id: m.segmento_id, segmento_codigo: m.segmento_codigo, segmento_nome: m.segmento_nome,
       produto_id: m.produto_id, produto_codigo: m.produto_codigo, produto_nome: m.produto_nome,
-      unidade_medida: m.unidade_medida, natureza_meta: m.natureza_meta,
+      unidade_medida: m.unidade_medida, natureza_meta: m.natureza_meta, alcada_bp: limiteAlcada(m),
       meta: m.valor_meta_anual, distribuido: 0, delta: m.valor_meta_anual, violacoes: 0, erro: null, desatualizada: false,
     };
     let dist = await buscarDistribuicao(db, ano, filialId, m.segmento_id, m.produto_id);
@@ -537,7 +538,7 @@ export async function resumoFilial(db, ano, filialId) {
       }
     }
     if (dist) {
-      Object.assign(par, await situacaoDistribuicao(db, dist, ciclo));
+      Object.assign(par, await situacaoDistribuicao(db, dist, par.alcada_bp));
       const { estrutural } = await motivosDesatualizacao(db, dist, await itensComMeses(db, dist.id), m, m.unidade_medida);
       par.desatualizada = estrutural;
     } else if (!par.erro) {

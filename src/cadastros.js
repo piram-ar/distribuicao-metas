@@ -40,6 +40,13 @@ function lerBooleano(valor) {
   return null;
 }
 
+// Percentual (tipo 'percentual', guardado em pontos-base): número = já em pontos-base (clientes de API); texto = o
+// percentual como a pessoa digita ("15" ou "15,5"). Devolve null se inválido ou fora de 0 a 100%.
+function lerPercentual(valor) {
+  const bp = typeof valor === 'number' ? Math.round(valor) : parseCentavos(String(valor).replace('%', ''));
+  return bp === null || !Number.isSafeInteger(bp) || bp < 0 || bp > 10000 ? null : bp;
+}
+
 // `cache` (importação): ids existentes de cada tabela referenciada, para não consultar o banco a cada linha.
 async function normalizarRegistro(db, def, entrada, cache = null) {
   const registro = {};
@@ -78,6 +85,10 @@ async function normalizarRegistro(db, def, entrada, cache = null) {
       case 'booleano':
         valor = lerBooleano(valor);
         if (valor === null) erros.push(`${campo.rotulo}: use sim ou não.`);
+        break;
+      case 'percentual':
+        valor = lerPercentual(valor);
+        if (valor === null) erros.push(`${campo.rotulo}: informe um percentual entre 0 e 100.`);
         break;
       case 'ref':
         valor = Number(valor);
@@ -425,6 +436,11 @@ async function converterCelula(cache, campo, valor, linha) {
       const v = lerBooleano(valor);
       return v === null ? { erro: 'Use SIM ou NAO.' } : { valor: v };
     }
+    case 'percentual': {
+      // Na planilha o percentual vem como texto ("15") ou como número da célula (15): os dois são o percentual.
+      const v = lerPercentual(String(valor));
+      return v === null ? { erro: 'Informe um percentual entre 0 e 100 (ex.: 15 ou 12,5).' } : { valor: v };
+    }
     case 'data':
       try { return { valor: lerVigencia(valor) }; } catch (e) { return { erro: e.message }; }
     default:
@@ -446,7 +462,7 @@ function mesmoValor(campo, novo, atual) {
   if (campo.tipo === 'lista') return [...(novo ?? [])].sort().join(',') === [...(atual ?? [])].sort().join(',');
   const norm = (v) => {
     if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return null;
-    if (['ref', 'inteiro', 'moeda', 'booleano'].includes(campo.tipo)) return Number(v);
+    if (['ref', 'inteiro', 'moeda', 'booleano', 'percentual'].includes(campo.tipo)) return Number(v);
     let t = String(v).trim();
     if (campo.maiusculo) t = t.toUpperCase();
     if (campo.tipo === 'email') t = t.toLowerCase();
