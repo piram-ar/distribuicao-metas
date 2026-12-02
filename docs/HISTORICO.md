@@ -3,6 +3,14 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.3.1 — 02/12/2026 · Meta da agência na Mesa
+
+Pedido: na Mesa de distribuição, abaixo dos cartões de segmento × produto, um totalizador da meta da agência (soma dos
+segmentos, por produto), numa linha sem cartão selecionável.
+
+Entregue: linha "Meta da agência (soma dos segmentos)" no rodapé da matriz da Mesa, com a soma das metas da Matriz de
+cada produto em todos os segmentos da agência, na unidade do produto.
+
 ## v2.3.0 — 02/12/2026 · Calendário do ciclo, Painel filtrado e exclusão de metas em massa
 
 Pedido:

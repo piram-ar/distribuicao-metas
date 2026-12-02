@@ -204,6 +204,12 @@ export async function telaMesa(raiz, ctx, params) {
                 <span class="par-status">${esc(st.texto)}</span></button></td>`;
             }).join('')}</tr>`).join('')}
           </tbody>
+          <tfoot><tr><th scope="row">Meta da agência<small>soma dos segmentos</small></th>${produtos.map(([prodId]) => {
+            // Totalizador (v2.3.1): soma das metas da Matriz do produto em todos os segmentos (inteiros ×100).
+            const doProduto = r.pares.filter((p) => p.produto_id === prodId);
+            const total = doProduto.reduce((t, p) => t + p.meta, 0);
+            return `<td class="total-agencia">${esc(formatarComUnidade(total, doProduto[0].unidade_medida))}</td>`;
+          }).join('')}</tr></tfoot>
         </table>
       </div>
       ${r.fluxo.status !== 'VALIDADA' && r.pendencias.length ? `<details class="pendencias"><summary>${r.pendencias.length} pendência(s) impedem o envio e a validação</summary>
