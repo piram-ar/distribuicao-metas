@@ -200,7 +200,22 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     ALTER TABLE produtos DROP COLUMN respeita_alcada;
     ALTER TABLE produtos DROP COLUMN percentual_alcada_bp;
     UPDATE ciclos SET percentual_max_variacao_gn_bp = CASE WHEN ano = ${ANO} THEN 1200 ELSE 2000 END;
+    DROP TABLE ciclo_janelas;
+    ALTER TABLE ciclos DROP COLUMN distribuicao_inicio;
+    ALTER TABLE ciclos DROP COLUMN distribuicao_fim;
+    CREATE TABLE versoes_antes AS SELECT * FROM distribuicao_versoes;
+    DROP TABLE distribuicao_versoes;
+    CREATE TABLE distribuicao_versoes (
+      id INTEGER PRIMARY KEY,
+      distribuicao_id INTEGER NOT NULL REFERENCES distribuicoes(id) ON DELETE CASCADE,
+      versao INTEGER NOT NULL,
+      mes_inicio INTEGER NOT NULL CHECK (mes_inicio BETWEEN 2 AND 12),
+      motivo TEXT NOT NULL, anterior_json TEXT NOT NULL, criada_em TEXT NOT NULL, criada_por TEXT,
+      UNIQUE (distribuicao_id, versao));
+    INSERT INTO distribuicao_versoes SELECT * FROM versoes_antes;
+    DROP TABLE versoes_antes;
     PRAGMA user_version = 6;`);
+  const versoesAntes = con.prepare('SELECT COUNT(*) AS n FROM distribuicao_versoes').get().n;
   con.close();
 
   const avisos = [];
@@ -213,8 +228,14 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     console.warn = avisoOriginal;
   }
   try {
-    assert.equal((await db.get('PRAGMA user_version')).user_version, 9);
+    assert.equal((await db.get('PRAGMA user_version')).user_version, 10);
     assert.equal((await db.get('SELECT COUNT(*) AS n FROM posicao_carteira')).n, 0);
+    // v2.3: calendário do ciclo e versão de distribuição a partir de janeiro (tabela recriada, versões preservadas).
+    assert.ok(await db.get("SELECT 1 AS x FROM pragma_table_info('ciclos') WHERE name = 'distribuicao_inicio'"));
+    assert.ok(await db.get("SELECT 1 AS x FROM sqlite_master WHERE name = 'ciclo_janelas'"));
+    assert.match((await db.get("SELECT sql FROM sqlite_master WHERE name = 'distribuicao_versoes'")).sql, /BETWEEN 1 AND 12/);
+    assert.ok(versoesAntes > 0);
+    assert.equal((await db.get('SELECT COUNT(*) AS n FROM distribuicao_versoes')).n, versoesAntes);
     assert.ok(await db.get("SELECT 1 AS x FROM pragma_table_info('posicao_carteira') WHERE name = 'saldo'"));
     assert.ok(!(await db.get("SELECT 1 AS x FROM pragma_table_info('carteiras') WHERE name IN ('qtd_associados_ativos', 'potencial_financeiro_estimado')")));
     const produtos = await db.all("SELECT codigo, nome, extra FROM produtos WHERE codigo IN ('1', '15', '22') ORDER BY codigo");

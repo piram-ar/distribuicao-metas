@@ -16,8 +16,9 @@ import { PAPEIS } from './entidades.js';
 // 4 = v1.8.0 (repactuação da distribuição a partir de um mês, com versões); 5 = v1.9.0 (agência segmentada);
 // 6 = v2.0.0 (posição da carteira por produto, produto extra, peso associados × saldo; carteira sem associados e
 // potencial); 7 = v2.1.0 (segmentos atendidos pela agência e segmento administrativo, no lugar da agência segmentada);
-// 8 = v2.2.0 (trava de alçada por produto, no lugar do percentual único do ciclo).
-export const VERSAO_ESQUEMA_MYSQL = 8;
+// 8 = v2.2.0 (trava de alçada por produto, no lugar do percentual único do ciclo); 9 = v2.3.0 (calendário do ciclo:
+// janela de distribuição e janelas mensais de ajuste; versão de distribuição a partir de janeiro).
+export const VERSAO_ESQUEMA_MYSQL = 9;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -45,6 +46,8 @@ const COLUNAS_V20 = [
   ['distribuicao_itens', 'share_associados DOUBLE'],
   ['distribuicao_itens', 'inadimplencia DOUBLE'],
 ];
+// Janela de distribuição do ciclo (v2.3): no CREATE e no passo 9 de prepararEsquema.
+const CALENDARIO_V23 = ['distribuicao_inicio VARCHAR(10)', 'distribuicao_fim VARCHAR(10)'];
 const colunasV20 = (tabela) => COLUNAS_V20.filter(([t]) => t === tabela).map(([, d]) => `${d},`).join('\n  ');
 
 const vinculo = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -230,9 +233,24 @@ export const ESQUEMA_MYSQL = [
   curva_sazonalidade VARCHAR(10) NOT NULL DEFAULT 'HISTORICA' CHECK (curva_sazonalidade IN ('HISTORICA', 'LINEAR')),
   meses_historico INT NOT NULL DEFAULT 24 CHECK (meses_historico BETWEEN 12 AND 24),
   ${colunasV20('ciclos')}
+  ${CALENDARIO_V23.map((d) => `${d},`).join(' ')}
   atualizado_em VARCHAR(30),
   CHECK (peso_historico_bp + peso_tamanho_carteira_bp = 10000),
   UNIQUE KEY ano (ano)
+) ${TABELA}`],
+  // Janelas mensais de ajuste do calendário do ciclo (v2.3).
+  ['ciclo_janelas', `CREATE TABLE IF NOT EXISTS ciclo_janelas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  ano_ciclo INT NOT NULL,
+  mes INT NOT NULL CHECK (mes BETWEEN 1 AND 12),
+  inicio VARCHAR(10) NOT NULL,
+  fim VARCHAR(10) NOT NULL,
+  observacao VARCHAR(500),
+  atualizado_em VARCHAR(30) NOT NULL,
+  atualizado_por VARCHAR(254),
+  UNIQUE KEY ano_ciclo__mes (ano_ciclo, mes),
+  CHECK (fim >= inicio),
+  FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano) ON DELETE CASCADE
 ) ${TABELA}`],
   ['metas_matriz', `CREATE TABLE IF NOT EXISTS metas_matriz (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -327,7 +345,7 @@ export const ESQUEMA_MYSQL = [
   id INT AUTO_INCREMENT PRIMARY KEY,
   distribuicao_id INT NOT NULL,
   versao INT NOT NULL,
-  mes_inicio INT NOT NULL CHECK (mes_inicio BETWEEN 2 AND 12),
+  mes_inicio INT NOT NULL CHECK (mes_inicio BETWEEN 1 AND 12),
   motivo VARCHAR(1000) NOT NULL,
   anterior_json MEDIUMTEXT NOT NULL,
   criada_em VARCHAR(30) NOT NULL,
@@ -661,6 +679,22 @@ async function prepararEsquema(pool, log) {
             percentual_por_ciclo: Object.fromEntries(ciclos.map((c) => [c.ano, c.bp])),
             produtos,
           })]);
+        }
+        // Versão 9 (v2.3): calendário do ciclo (tabela ciclo_janelas criada acima e as datas da distribuição no ciclo) e
+        // versão de distribuição a partir de janeiro (a CHECK de distribuicao_versoes.mes_inicio era 2–12).
+        for (const definicao of CALENDARIO_V23) {
+          const nome = definicao.split(' ')[0];
+          if (!(await existe(con, 'columns', `table_name = 'ciclos' AND column_name = '${nome}'`))) {
+            await con.query(`ALTER TABLE ciclos ADD COLUMN ${definicao}`);
+          }
+        }
+        const [checksVersao] = await con.query(`SELECT cc.constraint_name AS nome FROM information_schema.check_constraints cc
+          JOIN information_schema.table_constraints tc ON tc.constraint_schema = cc.constraint_schema AND tc.constraint_name = cc.constraint_name
+          WHERE tc.table_schema = DATABASE() AND tc.table_name = 'distribuicao_versoes' AND cc.check_clause LIKE '%mes_inicio%'
+            AND cc.check_clause LIKE '%2 and 12%'`);
+        for (const { nome } of checksVersao) {
+          await con.query(`ALTER TABLE distribuicao_versoes DROP CHECK \`${nome}\``);
+          await con.query('ALTER TABLE distribuicao_versoes ADD CHECK (mes_inicio BETWEEN 1 AND 12)');
         }
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,

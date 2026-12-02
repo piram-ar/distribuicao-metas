@@ -12,11 +12,12 @@ import { abrirBanco, transacao } from './db.js';
 import { registrarVinculo } from './vinculos.js';
 import { resumoFilial, validarFilial, repactuarDistribuicao } from './mesa.js';
 import { somarAnoMes } from '../shared/engine.js';
+import { janelaPelaRegra } from '../shared/calendario.js';
 import { PRODUTOS_REFERENCIA, CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '../shared/produtos-referencia.js';
 
 const TABELAS = [
   'distribuicao_versoes', 'distribuicao_mensal', 'distribuicao_itens', 'distribuicoes', 'fluxo_eventos', 'fluxo_filial', 'import_logs',
-  'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclos', 'filial_segmentos',
+  'posicao_carteira', 'historico_movimentacao', 'metas_matriz', 'ciclo_janelas', 'ciclos', 'filial_segmentos',
   'vinculos_carteira_grupo', 'vinculos_grupo_gerente', 'vinculos_filial_grd',
   'vinculos_gerente_filial', 'vinculos_gerente_segmento', 'vinculos_gerente_situacao', 'vinculos_grd_situacao',
   ...['assistente', 'promotor'].flatMap((p) => ['grupo', 'filial', 'segmento', 'situacao']
@@ -286,12 +287,20 @@ export async function popularSeed(db) {
 //  3. 01/07/2026: novo grupo Varejo Vale Digital (Diego, com o assistente Gustavo) recebe a carteira C0102-02, que sai
 //     do Varejo Vale Norte. O planejamento repactua PF Varejo da 0102 a partir de julho: jan a jun ficam como
 //     pactuados e o saldo é repartido entre os dois grupos. A agência 0102 volta para o rascunho (enviar e validar de novo).
+//  4. Calendário (v2.3): distribuição de 15/12/2025 a 15/01/2026 e janelas mensais de ajuste do dia 20 ao penúltimo dia
+//     de segunda a sexta do mês. O ciclo 2027 fica sem calendário (edição livre), para explorar a Mesa e para os testes.
 async function simularCicloEmAndamento(db, { filial, seg, gn, an }) {
   const ano = ANO_CICLO_ANDAMENTO;
   const agora = new Date().toISOString();
   const em = (inicio) => ({ inicio, usuario: 'dados de exemplo' });
-  await db.run(`INSERT INTO ciclos (ano, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico, atualizado_em)
-    VALUES (?, 6000, 4000, 'HISTORICA', 12, ?)`, ano, agora);
+  await db.run(`INSERT INTO ciclos (ano, peso_historico_bp, peso_tamanho_carteira_bp, curva_sazonalidade, meses_historico,
+      distribuicao_inicio, distribuicao_fim, atualizado_em)
+    VALUES (?, 6000, 4000, 'HISTORICA', 12, ?, ?, ?)`, ano, `${ano - 1}-12-15`, `${ano}-01-15`, agora);
+  for (let mes = 1; mes <= 12; mes++) {
+    const j = janelaPelaRegra(ano, mes, 20, 2);
+    await db.run(`INSERT INTO ciclo_janelas (ano_ciclo, mes, inicio, fim, observacao, atualizado_em, atualizado_por)
+      VALUES (?, ?, ?, ?, NULL, ?, 'dados de exemplo')`, ano, mes, j.inicio, j.fim, agora);
+  }
   await db.run(`INSERT INTO metas_matriz (ano_ciclo, filial_id, segmento_id, produto_id, valor_meta_anual, importado_em)
     SELECT ?, m.filial_id, m.segmento_id, m.produto_id,
       CASE WHEN p.unidade_medida = 'QUANTIDADE' THEN ROUND(m.valor_meta_anual * 0.92 / 100) * 100 ELSE ROUND(m.valor_meta_anual * 0.92 / 100000) * 100000 END, ?

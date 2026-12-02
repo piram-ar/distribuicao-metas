@@ -6,10 +6,11 @@ import { ErroNegocio } from './erros.js';
 import { ENTIDADES, layoutCadastro } from './entidades.js';
 import * as cadastros from './cadastros.js';
 import * as mesa from './mesa.js';
+import * as calendario from './calendario.js';
 import { LAYOUTS, importar, listarLogs, obterLog } from './importacao.js';
 import { popularSeed } from './seed.js';
 import { parseDecimal } from '../shared/numeros.js';
-import { transacao, classificarErroSql } from './db.js';
+import { classificarErroSql } from './db.js';
 import * as acesso from './acesso.js';
 import { historicoVinculos, definirAgenciasDoGrd, lerVigencia } from './vinculos.js';
 import { listarExportacoes, exportar } from './exportacao.js';
@@ -208,6 +209,19 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
   });
   rota('POST', '/api/ciclos/:ano/regerar', 'parametros.editar', ({ p }) => mesa.regerarCiclo(db, inteiro(p.ano, 'ano')));
 
+  // ---- Calendário do ciclo (v2.3): janela de distribuição e janelas mensais de ajuste ----
+  rota('GET', '/api/ciclos/:ano/calendario', null, ({ p }) => calendario.obterCalendario(db, inteiro(p.ano, 'ano')));
+  rota('PUT', '/api/ciclos/:ano/calendario/distribuicao', 'parametros.editar', ({ p, corpo }) =>
+    calendario.definirDistribuicao(db, inteiro(p.ano, 'ano'), corpo));
+  rota('POST', '/api/ciclos/:ano/janelas', 'parametros.editar', ({ p, corpo, usuario }) =>
+    calendario.criarJanela(db, inteiro(p.ano, 'ano'), corpo, { usuario: usuario.login }));
+  rota('POST', '/api/ciclos/:ano/janelas/gerar', 'parametros.editar', ({ p, corpo, usuario }) =>
+    calendario.gerarJanelas(db, inteiro(p.ano, 'ano'), corpo, { usuario: usuario.login }));
+  rota('PUT', '/api/ciclos/:ano/janelas/:id', 'parametros.editar', ({ p, corpo, usuario }) =>
+    calendario.alterarJanela(db, inteiro(p.ano, 'ano'), inteiro(p.id, 'id'), corpo, { usuario: usuario.login }));
+  rota('DELETE', '/api/ciclos/:ano/janelas/:id', 'parametros.editar', ({ p }) =>
+    calendario.excluirJanela(db, inteiro(p.ano, 'ano'), inteiro(p.id, 'id')));
+
   // ---- Metas da Matriz ----
   rota('GET', '/api/metas', 'metas.ver', async ({ q }) => {
     const ano = inteiro(q.ano, 'ano');
@@ -226,17 +240,11 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
       ORDER BY f.codigo_filial, s.nome, p.nome`, ...args);
   });
   rota('DELETE', '/api/metas/:id', 'metas.editar', async ({ p }) => {
-    const meta = await db.get('SELECT * FROM metas_matriz WHERE id = ?', inteiro(p.id, 'id'));
-    if (!meta) throw new ErroNegocio(404, 'Meta não encontrada.');
-    if ((await mesa.fluxoDaFilial(db, meta.ano_ciclo, meta.filial_id)).status !== 'RASCUNHO') {
-      throw new ErroNegocio(409, 'A distribuição desta agência foi enviada ou validada neste ciclo: a meta não pode ser excluída.');
-    }
-    await transacao(db, async () => {
-      await db.run('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?', meta.ano_ciclo, meta.filial_id, meta.segmento_id, meta.produto_id);
-      await db.run('DELETE FROM metas_matriz WHERE id = ?', meta.id);
-    });
+    await mesa.excluirMeta(db, inteiro(p.id, 'id'));
     return { ok: true };
   });
+  // Exclusão em massa (v2.3): uma meta por vez, com a mesma regra da exclusão individual; devolve as que falharam.
+  rota('POST', '/api/metas/lote', 'metas.editar', ({ corpo }) => mesa.excluirMetasEmLote(db, corpo.ids));
 
   // ---- Importação ----
   rota('POST', '/api/importacao/:tipo', 'importacao', ({ p, corpo, usuario }) =>
@@ -259,7 +267,9 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     filiais: listaDeIds(q.filiais, 'filiais'),
     grds: listaDeIds(q.grds, 'grds'),
   }));
-  rota('GET', '/api/painel/estrutura', 'painel.ver', ({ usuario }) => cadastros.pendenciasEstrutura(db, acesso.filiaisPermitidas(usuario)));
+  // Os indicadores de estrutura seguem os filtros de agência e GRD do Painel (v2.3).
+  rota('GET', '/api/painel/estrutura', 'painel.ver', async ({ q, usuario }) => cadastros.pendenciasEstrutura(db,
+    await mesa.filiaisDoFiltro(db, acesso.filiaisPermitidas(usuario), { filiais: listaDeIds(q.filiais, 'filiais'), grds: listaDeIds(q.grds, 'grds') })));
   rota('GET', '/api/mesa/filiais', 'mesa.ver', async ({ usuario }) => {
     const permitidas = acesso.filiaisPermitidas(usuario);
     return (await db.all("SELECT * FROM filiais WHERE status = 'ATIVO' ORDER BY codigo_filial"))

@@ -14,8 +14,9 @@ import { CODIGOS_REFERENCIA, PRODUTOS_REFERENCIA } from '../shared/produtos-refe
 // distribuição a partir de um mês, com versões); 6 = v1.9.0 (agência segmentada); 7 = v2.0.0 (posição da carteira
 // por produto, produto extra, peso associados × saldo; carteira sem associados e potencial); 8 = v2.1.0 (segmentos
 // atendidos pela agência e segmento administrativo, no lugar da agência segmentada); 9 = v2.2.0 (trava de alçada por
-// produto, no lugar do percentual único do ciclo).
-export const VERSAO_ESQUEMA = 9;
+// produto, no lugar do percentual único do ciclo); 10 = v2.3.0 (calendário do ciclo: janela de distribuição e janelas
+// mensais de ajuste; versão de distribuição a partir de janeiro).
+export const VERSAO_ESQUEMA = 10;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -256,6 +257,21 @@ CREATE TABLE IF NOT EXISTS ciclos (
   CHECK (peso_historico_bp + peso_tamanho_carteira_bp = 10000)
 );
 
+-- Calendário do ciclo (v2.3): janelas mensais de ajuste. A janela de distribuição fica em ciclos.distribuicao_inicio e
+-- distribuicao_fim. Na janela do mês M, só M e os meses seguintes podem mudar. Datas AAAA-MM-DD, fim inclusivo.
+CREATE TABLE IF NOT EXISTS ciclo_janelas (
+  id            INTEGER PRIMARY KEY,
+  ano_ciclo     INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE CASCADE,
+  mes           INTEGER NOT NULL CHECK (mes BETWEEN 1 AND 12),
+  inicio        TEXT NOT NULL,
+  fim           TEXT NOT NULL,
+  observacao    TEXT,
+  atualizado_em TEXT NOT NULL,
+  atualizado_por TEXT,
+  UNIQUE (ano_ciclo, mes),
+  CHECK (fim >= inicio)
+);
+
 CREATE TABLE IF NOT EXISTS metas_matriz (
   id               INTEGER PRIMARY KEY,
   ano_ciclo        INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE RESTRICT,
@@ -318,7 +334,7 @@ CREATE TABLE IF NOT EXISTS distribuicao_versoes (
   id              INTEGER PRIMARY KEY,
   distribuicao_id INTEGER NOT NULL REFERENCES distribuicoes(id) ON DELETE CASCADE,
   versao          INTEGER NOT NULL,
-  mes_inicio      INTEGER NOT NULL CHECK (mes_inicio BETWEEN 2 AND 12),
+  mes_inicio      INTEGER NOT NULL CHECK (mes_inicio BETWEEN 1 AND 12),
   motivo          TEXT NOT NULL,
   anterior_json   TEXT NOT NULL,
   criada_em       TEXT NOT NULL,
@@ -459,6 +475,8 @@ const COLUNAS_NOVAS = [
   ['produtos', 'extra', 'INTEGER NOT NULL DEFAULT 0 CHECK (extra IN (0, 1))'],
   ['produtos', 'respeita_alcada', 'INTEGER NOT NULL DEFAULT 1 CHECK (respeita_alcada IN (0, 1))'],
   ['produtos', 'percentual_alcada_bp', 'INTEGER NOT NULL DEFAULT 1500 CHECK (percentual_alcada_bp BETWEEN 0 AND 10000)'],
+  ['ciclos', 'distribuicao_inicio', 'TEXT'],
+  ['ciclos', 'distribuicao_fim', 'TEXT'],
   ['ciclos', 'peso_associados_bp', 'INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
   ['distribuicao_itens', 'share_saldo', 'REAL'],
   ['distribuicao_itens', 'share_associados', 'REAL'],
@@ -804,6 +822,24 @@ function migrarParaV9(con, bancoExistente) {
   }
 }
 
+// v2.3: a versão de uma distribuição pode começar em janeiro (ajuste na janela de janeiro); a CHECK de
+// distribuicao_versoes.mes_inicio era 2–12. O SQLite não altera CHECK: a tabela é recriada (nenhuma tabela a referencia).
+function migrarParaV10(con) {
+  const sql = con.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'distribuicao_versoes'").get()?.sql ?? '';
+  if (!sql.includes('BETWEEN 2 AND 12')) return;
+  con.exec('BEGIN');
+  try {
+    con.exec(`CREATE TABLE distribuicao_versoes_v10 (${sql.slice(sql.indexOf('(') + 1).replace('BETWEEN 2 AND 12', 'BETWEEN 1 AND 12')}`);
+    con.exec('INSERT INTO distribuicao_versoes_v10 SELECT * FROM distribuicao_versoes');
+    con.exec('DROP TABLE distribuicao_versoes');
+    con.exec('ALTER TABLE distribuicao_versoes_v10 RENAME TO distribuicao_versoes');
+    con.exec('COMMIT');
+  } catch (erro) {
+    con.exec('ROLLBACK');
+    throw erro;
+  }
+}
+
 export function abrirSqlite(arquivo) {
   if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const con = new DatabaseSync(arquivo);
@@ -831,6 +867,7 @@ export function abrirSqlite(arquivo) {
   if (con.prepare('PRAGMA user_version').get().user_version < 7) migrarParaV7(con, posicoesDescartadas, bancoExistente);
   if (con.prepare('PRAGMA user_version').get().user_version < 8) migrarParaV8(con, bancoExistente);
   if (con.prepare('PRAGMA user_version').get().user_version < 9) migrarParaV9(con, bancoExistente);
+  if (con.prepare('PRAGMA user_version').get().user_version < 10) migrarParaV10(con);
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }

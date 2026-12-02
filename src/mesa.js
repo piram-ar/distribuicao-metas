@@ -11,6 +11,8 @@ import { CODIGO_ASSOCIADOS, CODIGO_INADIMPLENCIA, CODIGO_SALDO_CREDITO } from '.
 import { formatarComUnidade } from '../shared/numeros.js';
 import { PAPEIS } from './entidades.js';
 import { segmentosSemGrupo } from './vinculos.js';
+import { situacaoDoCiclo } from './calendario.js';
+import { textoSituacao, mesPorExtenso, dataBr } from '../shared/calendario.js';
 
 const agora = () => new Date().toISOString();
 // A meta pertence ao grupo: trocar gerente, assistente ou promotor não desatualiza a sugestão. A Mesa mostra os
@@ -35,14 +37,55 @@ async function eventosDaFilial(db, ano, filialId) {
   return await db.all('SELECT * FROM fluxo_eventos WHERE ano_ciclo = ? AND filial_id = ? ORDER BY id DESC LIMIT 30', ano, filialId);
 }
 
-// Quem pode alterar a distribuição em cada etapa. `usuario` null = chamada interna (sem perfil).
+// Quem pode alterar a distribuição em cada etapa e quando (calendário do ciclo, v2.3). `usuario` null = chamada
+// interna (geração sob demanda, regerar o ciclo): sem calendário. Devolve:
+//  - calendario: situação de hoje (null na chamada interna);
+//  - mesMinimo: primeiro mês que o usuário pode mudar (na janela de ajuste do mês M, M; senão 1);
+//  - reabrir: true quando a agência está validada e a janela de ajuste está aberta: a alteração a devolve para o
+//    rascunho, para nova validação do GRD (decisão do usuário, 02/12/2026).
+// O administrador edita fora das janelas e em qualquer mês; o planejador master prorroga as janelas em Parâmetros.
 export async function exigirEdicao(db, ano, filialId, usuario = null) {
   const { status } = await fluxoDaFilial(db, ano, filialId);
-  if (status === 'VALIDADA') {
+  const calendario = usuario ? await situacaoDoCiclo(db, ano) : null;
+  const admin = usuario?.perfil === 'ADMINISTRADOR';
+  const ajuste = calendario?.modo === 'AJUSTE';
+  if (status === 'VALIDADA' && !ajuste) {
     throw new ErroNegocio(409, 'A distribuição desta agência já foi validada pelo GRD. Peça ao planejamento para reabrir antes de alterar.');
   }
   if (status === 'ENVIADA' && usuario && !pode(usuario, 'mesa.validar')) {
     throw new ErroNegocio(409, 'A distribuição foi enviada para validação do GRD. Aguarde a validação ou a devolução para alterar.');
+  }
+  if (calendario?.modo === 'FECHADO' && !admin) throw new ErroNegocio(409, textoSituacao(calendario));
+  return { calendario, mesMinimo: ajuste && !admin ? calendario.mes_minimo : 1, reabrir: status === 'VALIDADA' };
+}
+
+// Motivo gravado na versão da distribuição alterada numa janela de ajuste (uma versão por par e janela).
+const motivoDaJanela = (janela, ano) => `Janela de ajuste de ${mesPorExtenso(janela.mes)}/${ano} (${dataBr(janela.inicio)} a ${dataBr(janela.fim)})`;
+
+// Primeira alteração do par na janela de ajuste: guarda a versão anterior (como a repactuação) e, se a agência estava
+// validada, devolve-a para o rascunho com o motivo (evento REABRIR, como a repactuação).
+async function registrarAjusteDaJanela(db, dist, edicao, usuario) {
+  const janela = edicao.calendario?.modo === 'AJUSTE' ? edicao.calendario.atual : null;
+  if (!janela) return;
+  const prefixo = `Janela de ajuste de ${mesPorExtenso(janela.mes)}/${dist.ano_ciclo}`;
+  const ja = await db.get('SELECT 1 FROM distribuicao_versoes WHERE distribuicao_id = ? AND motivo LIKE ?', dist.id, `${prefixo}%`);
+  if (!ja) {
+    const antigos = await itensComMeses(db, dist.id);
+    const anterior = {
+      versao: dist.versao, mes_inicio: dist.mes_inicio, meta_anual_base: dist.meta_anual_base,
+      itens: antigos.map((i) => ({
+        grupo_id: i.grupo_carteira_id, ...Object.fromEntries(PAPEIS.map((p) => [p.coluna, i[p.coluna]])),
+        carteiras: i.carteiras, sugeridos: i.sugeridos, ajustados: i.ajustados,
+      })),
+    };
+    await db.run(`INSERT INTO distribuicao_versoes (distribuicao_id, versao, mes_inicio, motivo, anterior_json, criada_em, criada_por)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`, dist.id, dist.versao + 1, Math.max(janela.mes, dist.mes_inicio), motivoDaJanela(janela, dist.ano_ciclo),
+    JSON.stringify(anterior), agora(), usuario?.login ?? null);
+    await db.run('UPDATE distribuicoes SET versao = versao + 1 WHERE id = ?', dist.id);
+  }
+  if (edicao.reabrir && (await fluxoDaFilial(db, dist.ano_ciclo, dist.filial_id)).status === 'VALIDADA') {
+    await gravarFluxo(db, dist.ano_ciclo, dist.filial_id, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null },
+      'REABRIR', usuario?.login ?? null, `${motivoDaJanela(janela, dist.ano_ciclo)}: distribuição alterada; precisa de nova validação do GRD.`);
   }
 }
 
@@ -231,11 +274,25 @@ async function gravarItens(db, distId, linhas) {
 // Calcula shares e sazonalidade por grupo de carteira e grava a distribuição em rascunho
 // (ajustado = sugerido), substituindo a anterior do mesmo par. Numa distribuição repactuada, refaz só os meses a
 // partir do início da repactuação; os anteriores continuam como pactuados.
+// Na janela de ajuste do mês M (v2.3), regerar refaz só de M em diante (os meses anteriores ficam como estão, como
+// na repactuação) e registra a versão anterior; o administrador regera o ano todo.
 export async function gerarDistribuicao(db, ano, filialId, segmentoId, produtoId, { usuario = null } = {}) {
   const ciclo = await obterCiclo(db, ano);
-  await exigirEdicao(db, ano, filialId, usuario);
+  const edicao = await exigirEdicao(db, ano, filialId, usuario);
   const atual = await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId);
+  if (atual && edicao.calendario?.modo === 'AJUSTE') {
+    const desde = Math.max(atual.mes_inicio, edicao.mesMinimo);
+    // refazerDesde (e não gerarDoZero) mantém a distribuição e as versões gravadas.
+    return transacao(db, async () => {
+      await registrarAjusteDaJanela(db, atual, edicao, usuario);
+      return refazerDesde(db, ciclo, await buscarDistribuicao(db, ano, filialId, segmentoId, produtoId), desde);
+    });
+  }
   if (atual && atual.mes_inicio > 1) return refazerDesde(db, ciclo, atual, atual.mes_inicio);
+  return gerarDoZero(db, ciclo, ano, filialId, segmentoId, produtoId);
+}
+
+async function gerarDoZero(db, ciclo, ano, filialId, segmentoId, produtoId) {
   const base = await calcularSugestao(db, ciclo, ano, filialId, segmentoId, produtoId);
   const sugestao = sugerirDistribuicao(base.meta.valor_meta_anual, base.shares.map((s) => s.S), base.sazonalidade.pesos, base.passo);
 
@@ -280,9 +337,9 @@ async function refazerDesde(db, ciclo, dist, mes, { usuario = null, motivo = nul
       shares: [0, 0, 0, null, null, null], realizado12m: item.realizado_12m, sugeridos: meses, ajustados: meses,
     });
   }
-  const observacoes = [`Repactuada a partir de ${MESES[mes - 1]}: os meses anteriores seguem como pactuados `
+  const observacoes = [...(mes > 1 ? [`Repactuada a partir de ${MESES[mes - 1]}: os meses anteriores seguem como pactuados `
     + `(${formatarComUnidade(congelado, unidade)}) e o saldo de ${formatarComUnidade(saldo, unidade)} foi repartido entre `
-    + `${base.linhas.length} grupo(s) com a estrutura atual e a sazonalidade de ${MESES[mes - 1]} a Dez.`, ...base.observacoes];
+    + `${base.linhas.length} grupo(s) com a estrutura atual e a sazonalidade de ${MESES[mes - 1]} a Dez.`] : []), ...base.observacoes];
   const versao = motivo ? dist.versao + 1 : dist.versao;
 
   return transacao(db, async () => {
@@ -394,6 +451,7 @@ export async function carregarDistribuicao(db, ano, filialId, segmentoId, produt
     id: dist.id,
     fluxo: await fluxoDaFilial(db, ano, filialId),
     ciclo,
+    calendario: await situacaoDoCiclo(db, ano),
     filial: await db.get('SELECT * FROM filiais WHERE id = ?', filialId),
     segmento: await db.get('SELECT * FROM segmentos WHERE id = ?', segmentoId),
     produto,
@@ -441,7 +499,7 @@ export async function regerarDistribuicao(db, ano, filialId, segmentoId, produto
 export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = null } = {}) {
   const dist = await db.get('SELECT * FROM distribuicoes WHERE id = ?', distId);
   if (!dist) throw new ErroNegocio(404, 'Distribuição não encontrada.');
-  await exigirEdicao(db, dist.ano_ciclo, dist.filial_id, usuario);
+  const edicao = await exigirEdicao(db, dist.ano_ciclo, dist.filial_id, usuario);
   if (!Array.isArray(itensEntrada) || !itensEntrada.length) throw new ErroNegocio(400, 'Nenhum item enviado.');
   await obterCiclo(db, dist.ano_ciclo);
   const produto = await db.get('SELECT * FROM produtos WHERE id = ?', dist.produto_id);
@@ -466,6 +524,11 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
       throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: os meses até ${MESES[dist.mes_inicio - 2]} já foram pactuados e não podem mudar `
         + `(distribuição repactuada a partir de ${MESES[dist.mes_inicio - 1]}).`);
     }
+    // Janela de ajuste do mês M (v2.3): os meses anteriores a M ficam como estão.
+    if (meses.slice(0, edicao.mesMinimo - 1).some((v, m) => v !== item.ajustados[m])) {
+      throw new ErroNegocio(422, `Grupo ${item.grupo_nome}: na janela de ajuste de ${mesPorExtenso(edicao.mesMinimo)}, só ${mesPorExtenso(edicao.mesMinimo)} `
+        + `e os meses seguintes podem mudar (até ${mesPorExtenso(edicao.mesMinimo - 1)} ficam como estão).`);
+    }
     const anual = soma(meses);
     if (violaLimite(anual, item.meta_sugerida_anual, limite)) {
       violacoes.push({ grupo: item.grupo_nome, sugerido: item.meta_sugerida_anual, ajustado: anual });
@@ -476,6 +539,7 @@ export async function salvarDistribuicao(db, distId, itensEntrada, { usuario = n
   }
 
   await transacao(db, async () => {
+    await registrarAjusteDaJanela(db, dist, edicao, usuario);
     for (const entrada of itensEntrada) {
       const item = itens.get(entrada.grupo_id);
       for (const [m, v] of entrada.meses.entries()) {
@@ -564,6 +628,7 @@ export async function resumoFilial(db, ano, filialId) {
   const semPendencias = pendencias.length === 0;
   return {
     ano, filial, grd, ciclo, fluxo, pares, pendencias,
+    calendario: await situacaoDoCiclo(db, ano),
     eventos: await eventosDaFilial(db, ano, filialId),
     pode_enviar: fluxo.status === 'RASCUNHO' && semPendencias && Boolean(grd),
     pode_validar: fluxo.status !== 'VALIDADA' && semPendencias,
@@ -611,6 +676,44 @@ export async function reabrirFilial(db, ano, filialId, usuario = null, motivo = 
   return resumoFilial(db, ano, filialId);
 }
 
+// ---------------------------------------------------------------- Metas da Matriz
+
+// Exclui a meta e a distribuição do par. Só com a agência em rascunho no ciclo.
+export async function excluirMeta(db, id) {
+  const meta = await db.get('SELECT * FROM metas_matriz WHERE id = ?', id);
+  if (!meta) throw new ErroNegocio(404, 'Meta não encontrada.');
+  if ((await fluxoDaFilial(db, meta.ano_ciclo, meta.filial_id)).status !== 'RASCUNHO') {
+    throw new ErroNegocio(409, 'A distribuição desta agência foi enviada ou validada neste ciclo: a meta não pode ser excluída.');
+  }
+  await transacao(db, async () => {
+    await db.run('DELETE FROM distribuicoes WHERE ano_ciclo = ? AND filial_id = ? AND segmento_id = ? AND produto_id = ?',
+      meta.ano_ciclo, meta.filial_id, meta.segmento_id, meta.produto_id);
+    await db.run('DELETE FROM metas_matriz WHERE id = ?', meta.id);
+  });
+}
+
+// Exclusão em massa (v2.3): cada meta em separado (savepoint próprio); as que não puderem sair voltam com o motivo.
+export async function excluirMetasEmLote(db, ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new ErroNegocio(422, 'Selecione ao menos uma meta.');
+  if (ids.length > 20000) throw new ErroNegocio(413, 'Selecione no máximo 20.000 metas por vez.');
+  const unicos = [...new Set(ids.map(Number))];
+  if (unicos.some((id) => !Number.isSafeInteger(id) || id <= 0)) throw new ErroNegocio(422, 'Lista de metas inválida.');
+  let concluidos = 0;
+  const falhas = [];
+  for (const id of unicos) {
+    try {
+      await excluirMeta(db, id);
+      concluidos++;
+    } catch (e) {
+      if (!(e instanceof ErroNegocio)) throw e;
+      const m = await db.get(`SELECT f.codigo_filial, s.nome AS segmento, p.codigo AS produto FROM metas_matriz m
+        JOIN filiais f ON f.id = m.filial_id JOIN segmentos s ON s.id = m.segmento_id JOIN produtos p ON p.id = m.produto_id WHERE m.id = ?`, id);
+      falhas.push({ id, registro: m ? `${m.codigo_filial} · ${m.segmento} · ${m.produto}` : `#${id}`, mensagem: e.message });
+    }
+  }
+  return { total: unicos.length, concluidos, falhas };
+}
+
 // Regera todas as sugestões das agências em rascunho no ciclo (após mudança de pesos/curva).
 export async function regerarCiclo(db, ano) {
   await obterCiclo(db, ano);
@@ -652,11 +755,6 @@ export async function painel(db, ano, permitidas = null, { pagina = 1, porPagina
   const filtradas = doEscopo.filter((f) => (!selFiliais.size || selFiliais.has(f.id)) && (!selGrds.size || selGrds.has(f.grd_id ?? 0)));
 
   const etapas = new Map((await db.all('SELECT filial_id, status FROM fluxo_filial WHERE ano_ciclo = ?', ano)).map((l) => [l.filial_id, l.status]));
-  const resumo = {
-    agencias: filtradas.length,
-    validadas: filtradas.filter((f) => etapas.get(f.id) === 'VALIDADA').length,
-    enviadas: filtradas.filter((f) => etapas.get(f.id) === 'ENVIADA').length,
-  };
   const paginas = Math.max(1, Math.ceil(filtradas.length / porPagina));
   pagina = Math.min(Math.max(1, pagina), paginas);
 
@@ -674,5 +772,79 @@ export async function painel(db, ano, permitidas = null, { pagina = 1, porPagina
       pode_validar: r.pode_validar,
     });
   }
-  return { itens: linhas, pagina, por_pagina: porPagina, paginas, total: filtradas.length, resumo, opcoes };
+  // Os indicadores do topo valem para todas as agências do filtro (v2.3), não só para a página: a contagem das
+  // combinações sai depois das agências da página, que geram as distribuições ainda não abertas.
+  const combinacoes = await contarCombinacoes(db, ano, filtradas.map((f) => f.id));
+  const resumo = {
+    agencias: filtradas.length,
+    validadas: filtradas.filter((f) => etapas.get(f.id) === 'VALIDADA').length,
+    enviadas: filtradas.filter((f) => etapas.get(f.id) === 'ENVIADA').length,
+    ...combinacoes,
+  };
+  return { itens: linhas, pagina, por_pagina: porPagina, paginas, total: filtradas.length, resumo, opcoes, calendario: await situacaoDoCiclo(db, ano) };
+}
+
+// Agências do escopo do usuário que passam nos filtros do Painel (v2.3, para os indicadores de estrutura).
+// Devolve null quando não há escopo nem filtro (todas).
+export async function filiaisDoFiltro(db, permitidas = null, { filiais = [], grds = [] } = {}) {
+  if (!permitidas && !filiais.length && !grds.length) return null;
+  const selFiliais = new Set(filiais);
+  const selGrds = new Set(grds);
+  return new Set((await db.all('SELECT id, grd_id FROM filiais')).filter((f) => (!permitidas || permitidas.has(f.id))
+    && (!selFiliais.size || selFiliais.has(f.id)) && (!selGrds.size || selGrds.has(f.grd_id ?? 0))).map((f) => f.id));
+}
+
+// Combinações Segmento × Produto com meta nas agências informadas e quantas estão fechadas, com o mesmo critério do
+// cartão da agência (resumoFilial): soma igual à meta, nenhum grupo fora da trava do produto e estrutura sem mudança.
+// Faz poucas consultas para todas as agências (o resumoFilial por agência é caro). Combinação sem distribuição gerada
+// conta como aberta (`sem_distribuicao`): o resumoFilial a geraria ao abrir a agência.
+export async function contarCombinacoes(db, ano, idsFiliais) {
+  const alvo = new Set(idsFiliais);
+  const vazio = { pares: 0, pares_fechados: 0, sem_distribuicao: 0 };
+  if (!alvo.size) return vazio;
+  const chave = (f, s, p) => `${f}|${s}|${p}`;
+  const metas = (await db.all(`SELECT m.filial_id, m.segmento_id, m.produto_id, m.valor_meta_anual, p.respeita_alcada, p.percentual_alcada_bp
+    FROM metas_matriz m JOIN produtos p ON p.id = m.produto_id WHERE m.ano_ciclo = ?`, ano)).filter((m) => alvo.has(m.filial_id));
+  const dists = new Map((await db.all('SELECT id, filial_id, segmento_id, produto_id, mes_inicio FROM distribuicoes WHERE ano_ciclo = ?', ano))
+    .filter((d) => alvo.has(d.filial_id)).map((d) => [chave(d.filial_id, d.segmento_id, d.produto_id), d]));
+  const itens = new Map();
+  for (const i of await db.all(`SELECT i.distribuicao_id, i.grupo_carteira_id, i.carteiras_json, i.meta_sugerida_anual AS sugerido,
+      SUM(m.valor_ajustado) AS ajustado,
+      SUM(CASE WHEN m.mes >= d.mes_inicio AND m.valor_ajustado <> 0 THEN 1 ELSE 0 END) AS meses_abertos_com_valor
+    FROM distribuicoes d JOIN distribuicao_itens i ON i.distribuicao_id = d.id JOIN distribuicao_mensal m ON m.item_id = i.id
+    WHERE d.ano_ciclo = ? GROUP BY i.id, i.distribuicao_id, i.grupo_carteira_id, i.carteiras_json, i.meta_sugerida_anual`, ano)) {
+    if (!itens.has(i.distribuicao_id)) itens.set(i.distribuicao_id, []);
+    itens.get(i.distribuicao_id).push(i);
+  }
+  // Composição atual dos grupos (como gruposDoPar): grupos ativos com carteiras ativas, por agência e segmento.
+  const atuais = new Map();
+  for (const c of await db.all(`SELECT g.id AS grupo_id, g.filial_id, g.segmento_id, c.id AS carteira_id FROM grupos_carteira g
+    JOIN carteiras c ON c.grupo_carteira_id = g.id WHERE g.status = 'ATIVO' AND c.status = 'ATIVO'`)) {
+    if (!alvo.has(c.filial_id)) continue;
+    const k = `${c.filial_id}|${c.segmento_id}`;
+    if (!atuais.has(k)) atuais.set(k, new Map());
+    const grupos = atuais.get(k);
+    if (!grupos.has(c.grupo_id)) grupos.set(c.grupo_id, []);
+    grupos.get(c.grupo_id).push(c.carteira_id);
+  }
+  const ordenar = (ids) => [...ids].map(Number).sort((a, b) => a - b).join(',');
+
+  let fechados = 0;
+  let semDistribuicao = 0;
+  for (const m of metas) {
+    const dist = dists.get(chave(m.filial_id, m.segmento_id, m.produto_id));
+    if (!dist) { semDistribuicao++; continue; }
+    const linhas = itens.get(dist.id) ?? [];
+    const limite = limiteAlcada(m);
+    if (soma(linhas.map((l) => Number(l.ajustado))) !== m.valor_meta_anual) continue;
+    if (linhas.some((l) => violaLimite(Number(l.ajustado), l.sugerido, limite))) continue;
+    const grupos = atuais.get(`${m.filial_id}|${m.segmento_id}`) ?? new Map();
+    const naDistribuicao = new Map(linhas.map((l) => [l.grupo_carteira_id, l]));
+    const encerrado = (l) => dist.mes_inicio > 1 && Number(l.meses_abertos_com_valor) === 0;
+    const estrutural = [...grupos.keys()].some((id) => !naDistribuicao.has(id))
+      || linhas.some((l) => !grupos.has(l.grupo_carteira_id) && !encerrado(l))
+      || linhas.some((l) => grupos.has(l.grupo_carteira_id) && ordenar(grupos.get(l.grupo_carteira_id)) !== ordenar(JSON.parse(l.carteiras_json)));
+    if (!estrutural) fechados++;
+  }
+  return { pares: metas.length, pares_fechados: fechados, sem_distribuicao: semDistribuicao };
 }

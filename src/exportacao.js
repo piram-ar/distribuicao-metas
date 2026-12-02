@@ -124,6 +124,18 @@ export const EXPORTACOES = {
       ORDER BY f.codigo_filial, s.codigo, p.codigo, v.versao`,
     porCiclo: true,
   },
+  calendario_ciclo: {
+    titulo: 'Calendário do ciclo',
+    descricao: 'Janela de distribuição e janelas mensais de ajuste do ciclo (abertura e fechamento inclusivos; no ajuste do mês, ele e os seguintes podem mudar).',
+    sql: `SELECT u.ano_ciclo, u.tipo, u.mes_referencia, u.abertura, u.fechamento, u.observacao FROM (
+        SELECT ano AS ano_ciclo, 'DISTRIBUICAO' AS tipo, NULL AS mes_referencia, distribuicao_inicio AS abertura, distribuicao_fim AS fechamento,
+          NULL AS observacao FROM ciclos WHERE distribuicao_inicio IS NOT NULL
+        UNION ALL
+        SELECT ano_ciclo, 'AJUSTE', mes, inicio, fim, observacao FROM ciclo_janelas) u
+      WHERE u.ano_ciclo = ?
+      ORDER BY u.abertura, u.tipo`,
+    porCiclo: true,
+  },
 };
 
 export function listarExportacoes() {

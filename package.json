@@ -1,6 +1,6 @@
 {
   "name": "distribuicao-metas",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "description": "Desdobramento e distribuição de metas (Top-Down e Bottom-Up) para cooperativas de crédito",
   "type": "module",

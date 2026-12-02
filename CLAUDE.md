@@ -118,6 +118,7 @@ usuário (a SPA não recarrega só com mudança de hash).
 | Vínculos com vigência | `src/vinculos.js` |
 | Importação de metas, histórico e posição | `src/importacao.js` |
 | Sugestão por grupo, mesa, travas e fluxo de validação | `src/mesa.js` |
+| Calendário do ciclo (janelas de distribuição e de ajuste) | `shared/calendario.js`, `src/calendario.js`, `public/js/calendario.js` |
 | Exportação para o Power BI | `src/exportacao.js` |
 | Perfis, permissões, usuários e auditoria | `src/acesso.js` |
 | Login (local / Entra ID / simulado), sessões, OIDC | `src/auth.js`, `src/oidc.js` |
@@ -141,10 +142,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 9); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
+  (`VERSAO_ESQUEMA`, hoje 10); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
   `migrarParaV2`); coluna cuja CHECK só cita ela mesma sai com `ALTER TABLE … DROP COLUMN` (ver `migrarParaV7` e `migrarParaV8`).
   MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 8); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 9); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -239,6 +240,27 @@ usuário (a SPA não recarrega só com mudança de hash).
   dela). A migração 2.2 deu a todos os produtos a trava com o percentual do ciclo mais recente (decisão do usuário,
   28/11/2026: nada muda na atualização); `ciclos.percentual_max_variacao_gn_bp` ficou no banco sem uso, para uma volta
   à v2.1.x no SQLite.
+- Calendário do ciclo (v2.3; decisões do usuário em 02/12/2026): janela de distribuição em `ciclos.distribuicao_inicio`/
+  `distribuicao_fim` e janelas mensais de ajuste em `ciclo_janelas` (ano, mês M, início, fim; uma por mês; não se
+  sobrepõem). Datas escolhidas pelo planejamento: **não há cadastro de feriados nem de dias úteis**; o "Gerar pela regra"
+  só conta segunda a sexta. Regras de situação em `shared/calendario.js` (`situacaoCalendario`: LIVRE sem calendário,
+  DISTRIBUICAO, AJUSTE ou FECHADO; a distribuição prevalece sobre um ajuste no mesmo dia); leitura e gravação em
+  `src/calendario.js` ("hoje" = data local do servidor, como em `vinculos.hoje`). A trava fica em `exigirEdicao`
+  (`src/mesa.js`), que agora devolve `{ calendario, mesMinimo, reabrir }`: fora das janelas só o **administrador** edita;
+  na janela do mês M, só M em diante (`mesMinimo`, somado ao `mes_inicio` da repactuação); chamada interna
+  (`usuario` null: geração sob demanda, regerar o ciclo, seed) ignora o calendário. Agência **validada** pode ser
+  ajustada na janela de ajuste: a primeira alteração do par na janela grava a versão anterior em `distribuicao_versoes`
+  (motivo "Janela de ajuste de <mês>/<ano> …", uma por par e janela; por isso a CHECK de `mes_inicio` passou a 1–12) e
+  devolve a agência ao rascunho com evento REABRIR (a CHECK de `fluxo_eventos.evento` não mudou). Regerar na janela refaz
+  só de M em diante (`refazerDesde`, que mantém as versões). Enviar, validar, devolver, reabrir e repactuar não olham o
+  calendário. Editar janelas: `parametros.editar` (administrador e master); janela que já terminou só prorroga
+  (fechamento ≥ hoje), janela em curso não muda a abertura, só janela futura é excluída. Os dados de exemplo põem o
+  calendário no ciclo 2026; o 2027 fica sem calendário (os testes usam o 2027 com usuários de perfil).
+- Painel (v2.3): os indicadores do topo valem para todas as agências do filtro: `contarCombinacoes` (`src/mesa.js`)
+  conta as combinações fechadas com poucas consultas e o mesmo critério do `resumoFilial` (soma, trava e estrutura;
+  combinação sem distribuição gerada conta à parte); `/api/painel/estrutura` recebe os filtros (`filiaisDoFiltro`).
+- Metas da Matriz (v2.3): pesquisa no navegador, seleção múltipla e `POST /api/metas/lote` (`excluirMetasEmLote`, uma
+  meta por vez com a regra da exclusão individual: só agência em rascunho).
 - Valores negativos (v1.7): `aceitaNegativo(produto)` em `shared/engine.js`. Estoque/Saldo sempre aceita;
   Fluxo/Produção só com `produtos.aceita_negativo = 1` (caixa no cadastro; na importação, SIM/NAO). Vale na
   importação de metas, no salvar da Mesa (servidor) e na digitação (navegador). Desmarcar é bloqueado se há meta ou
@@ -398,7 +420,7 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6), a v2.1.0 (esquema 7) e a v2.2.0 (esquema 8) não rodaram num MySQL**: o MySQL portátil não estava
+  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6), a v2.1.0 (esquema 7), a v2.2.0 (esquema 8) e a v2.3.0 (esquema 9) não rodaram num MySQL**: o MySQL portátil não estava
   mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; desde a v2.1 só as da página (10, 20 ou 50), mas com latência alta até o MySQL uma página de 50 ainda pode demorar.

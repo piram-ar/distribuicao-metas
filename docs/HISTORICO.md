@@ -3,6 +3,44 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.3.0 — 02/12/2026 · Calendário do ciclo, Painel filtrado e exclusão de metas em massa
+
+Pedido:
+- Um calendário de abertura e fechamento da distribuição do ciclo (ex.: ciclo 2027 de 15/12/2026 a 15/01/2027) e
+  janelas mensais de ajuste (ex.: do dia 20 ao penúltimo dia útil), para o mês em aberto e os seguintes, com datas
+  futuras escolhidas.
+- No Painel, os filtros da lista devem valer para os indicadores do topo.
+- Em Metas da Matriz, seleção múltipla, exclusão em massa e pesquisa de valores.
+
+A proposta foi aprovada por etapas (A: Painel; B: Metas; C: calendário). Decisões do usuário:
+- **Sem cadastro de feriados nem de dias úteis:** só as datas de abertura e fechamento de cada janela; o time organiza.
+- **Calendário único** para toda a cooperativa.
+- **O administrador edita fora da janela; o planejador master prorroga.**
+- **Enviar e validar continuam valendo** depois do fechamento da janela.
+- **Ajuste numa agência validada volta para nova validação do GRD** (opção recomendada), com a versão anterior guardada.
+- Faixa na Mesa, indicador no Painel, seção em Parâmetros e base na exportação (recomendações aceitas).
+
+Entregue:
+- **Parâmetros → Calendário do ciclo:** janela de distribuição e janelas mensais de ajuste (nova, editar/prorrogar,
+  excluir a futura e "Gerar pela regra", com prévia das datas). Regras: a janela que já terminou só prorroga; a janela
+  em curso não muda a abertura; as janelas de ajuste não se sobrepõem; só janela futura é excluída.
+- **Mesa:** faixa com a janela aberta ou a próxima; fora das janelas, só consulta (menos o administrador); na janela de
+  ajuste do mês M, os meses anteriores ficam bloqueados (no navegador e no servidor). Ajustar uma agência validada pede
+  confirmação, guarda a versão anterior e a devolve ao rascunho (evento "Reaberta" com o motivo da janela). Regerar na
+  janela refaz só de M em diante.
+- **Painel:** indicador do calendário; indicadores do topo e de estrutura com os filtros de agência e GRD, sobre todas as
+  agências do filtro (antes, "Combinações fechadas" contava só a página e a estrutura ignorava o filtro).
+- **Metas da Matriz:** pesquisa (textos e valores), seleção múltipla e exclusão em massa com dupla confirmação.
+- **Exportar para Power BI:** base "Calendário do ciclo".
+- **Banco:** SQLite esquema 10, MySQL esquema 9: tabela `ciclo_janelas`, datas da distribuição em `ciclos` e a CHECK de
+  `distribuicao_versoes.mes_inicio` de 2–12 para 1–12 (versão gravada numa janela de janeiro). Ciclo sem calendário
+  continua com edição livre: a atualização não bloqueia nada.
+
+Escolhas de implementação:
+- O ajuste na janela registra o evento **REABRIR** com o motivo "Janela de ajuste de <mês>/<ano> …", em vez de um evento
+  novo "AJUSTE": evita mudar a CHECK de `fluxo_eventos` nos dois bancos, e a repactuação já faz o mesmo.
+- "Hoje" é a data local do servidor (o servidor de produção deve estar no fuso de Brasília).
+
 ## v2.2.0 — 28/11/2026 · Trava de alçada por produto
 
 Pedido: remover a trava de percentual máximo de movimentação; como alternativa, marcar no cadastro os produtos que a

@@ -1,7 +1,9 @@
-// Tela "Parâmetros do ciclo": pesos histórico/tamanho, curva de sazonalidade e janela de histórico. A trava de alçada
-// é do cadastro de cada produto desde a v2.2.
+// Tela "Parâmetros do ciclo": pesos histórico/tamanho, curva de sazonalidade, janela de histórico e, desde a v2.3, o
+// calendário do ciclo (janela de distribuição e janelas mensais de ajuste). A trava de alçada é do cadastro de cada
+// produto desde a v2.2.
 import { get, post, put } from './api.js';
 import { esc, modal, confirmar, toast, erroToast, estadoVazio, formatarDataHora } from './ui.js';
+import { telaCalendario } from './calendario.js';
 
 export async function telaParametros(raiz, ctx) {
   const ciclos = await get('/api/ciclos');
@@ -78,7 +80,8 @@ export async function telaParametros(raiz, ctx) {
         <button type="button" class="btn btn-perigo-texto" id="pr-regerar">Regerar distribuições em rascunho</button>
         <button type="submit" class="btn btn-primario">Salvar parâmetros</button>
       </div>
-    </form>`;
+    </form>
+    <section class="cartao" id="pr-calendario"></section>`;
 
   const form = corpo.querySelector('#pr-form');
   const faixa = form.elements.peso_historico;
@@ -149,4 +152,6 @@ export async function telaParametros(raiz, ctx) {
       },
     });
   }
+
+  await telaCalendario(corpo.querySelector('#pr-calendario'), { ano: ciclo.ano, podeEditar: ctx.pode('parametros.editar') });
 }

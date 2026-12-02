@@ -10,6 +10,7 @@ import {
   limiteAlcada,
 } from '../shared/engine.js';
 import { parseCentavos } from '../shared/numeros.js';
+import { textoSituacao } from '../shared/calendario.js';
 
 const ETAPAS = [['RASCUNHO', 'Distribuição pela agência'], ['ENVIADA', 'Validação do GRD'], ['VALIDADA', 'Validada']];
 const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOLVER: 'Devolvida para a agência', REABRIR: 'Reaberta' };
@@ -72,11 +73,23 @@ export async function telaMesa(raiz, ctx, params) {
     await carregarResumo(true);
   });
 
-  // Edição conforme a etapa: rascunho = agência e GRD; enviada = só o GRD; validada = ninguém.
+  // Edição conforme a etapa: rascunho = agência e GRD; enviada = só o GRD; validada = ninguém, salvo na janela de ajuste
+  // (a alteração devolve a agência para nova validação). Calendário do ciclo (v2.3): fora das janelas só o administrador
+  // edita; na janela de ajuste do mês M, só M em diante (o servidor confere o mesmo em exigirEdicao).
+  const ehAdmin = () => ctx.sessao.usuario.perfil === 'ADMINISTRADOR';
   function podeEditarNaEtapa() {
     const status = s.resumo?.fluxo.status;
-    if (!ctx.pode('mesa.editar') || status === 'VALIDADA') return false;
-    return status === 'RASCUNHO' || ctx.pode('mesa.validar');
+    const modo = s.resumo?.calendario?.modo;
+    if (!ctx.pode('mesa.editar')) return false;
+    if (status === 'VALIDADA' && modo !== 'AJUSTE') return false;
+    if (modo === 'FECHADO' && !ehAdmin()) return false;
+    return status !== 'ENVIADA' || ctx.pode('mesa.validar');
+  }
+  // Primeiro mês editável: o início da repactuação ou o mês da janela de ajuste, o que vier depois.
+  function mesTrava() {
+    const cal = s.resumo?.calendario;
+    const doCalendario = cal?.modo === 'AJUSTE' && !ehAdmin() ? cal.mes_minimo : 1;
+    return Math.max(s.dist?.mes_inicio ?? 1, doCalendario);
   }
 
   // ---------------- Resumo da agência ----------------
@@ -144,6 +157,17 @@ export async function telaMesa(raiz, ctx, params) {
     return partes.join('');
   }
 
+  // Faixa do calendário do ciclo (v2.3): janela aberta, fechada ou a próxima. Sem calendário, nada aparece.
+  function faixaCalendario(r) {
+    const cal = r.calendario;
+    if (!cal || cal.modo === 'LIVRE') return '';
+    const fechado = cal.modo === 'FECHADO';
+    const extra = fechado && ehAdmin() && ctx.pode('mesa.editar') ? ' Como administrador, você pode editar mesmo assim (fica na auditoria).'
+      : cal.modo === 'AJUSTE' && r.fluxo.status === 'VALIDADA' && ctx.pode('mesa.editar') ? ' Ao salvar um ajuste, a agência volta para nova validação do GRD.' : '';
+    return `<div class="aviso ${fechado ? 'aviso-alerta' : 'aviso-ok'} faixa-calendario" role="status"><span class="icone i-calendario" aria-hidden="true"></span>
+      <span>${esc(textoSituacao(cal) + extra)}</span></div>`;
+  }
+
   function renderResumo() {
     const r = s.resumo;
     const segmentos = [...new Map(r.pares.map((p) => [p.segmento_id, p.segmento_nome])).entries()];
@@ -163,6 +187,7 @@ export async function telaMesa(raiz, ctx, params) {
         </div>
         <div class="resumo-acoes">${acoesFluxo(r)}</div>
       </div>
+      ${faixaCalendario(r)}
       ${devolucao ? `<div class="aviso aviso-alerta motivo-devolucao"><strong>Devolvida pelo GRD em ${esc(formatarDataHora(devolucao.em))}${devolucao.por ? ` (${esc(devolucao.por)})` : ''}:</strong>
         <p>${esc(devolucao.observacao)}</p></div>` : ''}
       <div class="matriz-wrap">
@@ -307,18 +332,21 @@ export async function telaMesa(raiz, ctx, params) {
   function motivoLeitura() {
     const status = s.resumo.fluxo.status;
     if (status === 'VALIDADA') return 'validada pelo GRD';
+    if (s.resumo.calendario?.modo === 'FECHADO' && ctx.pode('mesa.editar')) return 'fora das janelas do calendário do ciclo';
     if (status === 'ENVIADA' && ctx.pode('mesa.editar')) return 'enviada para validação do GRD';
     return 'seu perfil acompanha a distribuição';
   }
 
-  // Meses pactuados (antes do início da repactuação) não são editáveis.
-  const pactuado = (m) => m < s.dist.mes_inicio - 1;
+  // Meses pactuados (antes do início da repactuação) e, na janela de ajuste, os anteriores ao mês da janela não mudam.
+  const pactuado = (m) => m < mesTrava() - 1;
+  const tituloPactuado = (m) => (m < s.dist.mes_inicio - 1 ? 'Mês pactuado antes da repactuação' : 'Mês anterior à janela de ajuste: fica como está');
 
   function montarMesa() {
     const d = s.dist;
     const ro = somenteLeitura();
-    const repactuacao = d.mes_inicio > 1 ? `<div class="aviso"><strong>Repactuada a partir de ${MESES[d.mes_inicio - 1]} (versão ${d.versao}).</strong>
-        ${MESES[0]} a ${MESES[d.mes_inicio - 2]} seguem como pactuados e não podem ser alterados; os ajustes valem de ${MESES[d.mes_inicio - 1]} em diante.
+    const repactuacao = d.mes_inicio > 1 || d.repactuacoes.length ? `<div class="aviso">${d.mes_inicio > 1 ? `<strong>Repactuada a partir de ${MESES[d.mes_inicio - 1]} (versão ${d.versao}).</strong>
+        ${MESES[0]} a ${MESES[d.mes_inicio - 2]} seguem como pactuados e não podem ser alterados; os ajustes valem de ${MESES[d.mes_inicio - 1]} em diante.`
+    : `<strong>Versão ${d.versao} da distribuição.</strong>`}
         ${d.repactuacoes.length ? `<ul>${d.repactuacoes.map((v) => `<li>Versão ${v.versao}, a partir de ${MESES[v.mes_inicio - 1]} — ${esc(v.motivo)}
           (${esc(formatarDataHora(v.criada_em))}${v.criada_por ? `, ${esc(v.criada_por)}` : ''})</li>`).join('')}</ul>` : ''}</div>` : '';
     // Opções de filtro de cada papel; assistente e promotor só aparecem quando algum grupo do par os tem.
@@ -405,7 +433,7 @@ export async function telaMesa(raiz, ctx, params) {
                   <td class="num">${esc(fmt(it.sugerido_anual))}</td>
                   <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro || it.encerrado ? 'disabled' : ''}></td>
                   <td class="num" data-k="dp"></td>
-                  ${MESES.map((m, i) => `<td${pactuado(i) ? ' class="pactuado" title="Mês pactuado antes da repactuação"' : ''}><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.grupo_nome)}"
+                  ${MESES.map((m, i) => `<td${pactuado(i) ? ` class="pactuado" title="${tituloPactuado(i)}"` : ''}><input class="cel" data-col="${i}" inputmode="decimal" aria-label="${m} ${esc(it.grupo_nome)}"
                     ${ro || it.encerrado || pactuado(i) ? 'disabled' : ''}></td>`).join('')}
                   <td class="col-trava"><button class="btn-trava" type="button" ${ro || it.encerrado ? 'disabled' : ''}></button></td>
                 </tr>`).join('')}`).join('')}
@@ -515,7 +543,7 @@ export async function telaMesa(raiz, ctx, params) {
       r.anual.classList.toggle('invalida', valor === null);
       if (valor === null) return;
       // Sempre parte dos meses do momento do foco, para a digitação não acumular arredondamentos.
-      it.meses = ajustarMesesDesde(mesesNoFoco, valor, s.dist.sazonalidade.pesos, s.dist.mes_inicio, s.passo);
+      it.meses = ajustarMesesDesde(mesesNoFoco, valor, s.dist.sazonalidade.pesos, mesTrava(), s.passo);
       it.travado = true;
       marcarSujo();
       recalcular();
@@ -629,7 +657,7 @@ export async function telaMesa(raiz, ctx, params) {
       s.itens.map((i) => ({ sugerido: i.sugerido_anual, ajustado: i.ajustado, travado: i.travado })),
       s.dist.meta_anual, lim, s.passo, { negativos: aceitaNegativo(s.dist.produto) });
     s.itens.forEach((it, k) => {
-      if (ajustados[k] !== it.ajustado) it.meses = ajustarMesesDesde(it.meses, ajustados[k], s.dist.sazonalidade.pesos, s.dist.mes_inicio, s.passo);
+      if (ajustados[k] !== it.ajustado) it.meses = ajustarMesesDesde(it.meses, ajustados[k], s.dist.sazonalidade.pesos, mesTrava(), s.passo);
     });
     marcarSujo();
     recalcular();
@@ -658,8 +686,12 @@ export async function telaMesa(raiz, ctx, params) {
   }
 
   async function regerar() {
-    const ok = await confirmar('A sugestão será recalculada com o histórico, a posição das carteiras, a composição atual dos grupos e os parâmetros do ciclo. Todos os ajustes salvos desta combinação serão substituídos.',
-      { titulo: 'Regerar sugestão', ok: 'Regerar', perigo: true });
+    // Na janela de ajuste (v2.3) o servidor refaz só do mês da janela em diante; os meses anteriores ficam como estão.
+    const desde = s.resumo.calendario?.modo === 'AJUSTE' ? mesTrava() : s.dist.mes_inicio;
+    const ok = await confirmar(`A sugestão será recalculada com o histórico, a posição das carteiras, a composição atual dos grupos e os parâmetros do ciclo. ${desde > 1
+      ? `Os ajustes salvos de ${MESES[desde - 1]} a Dez desta combinação serão substituídos; Jan${desde > 2 ? ` a ${MESES[desde - 2]}` : ''} fica${desde > 2 ? 'm' : ''} como está${desde > 2 ? 'ão' : ''}.`
+      : 'Todos os ajustes salvos desta combinação serão substituídos.'}${s.resumo.fluxo.status === 'VALIDADA' ? ' A agência volta para nova validação do GRD.' : ''}`,
+    { titulo: 'Regerar sugestão', ok: 'Regerar', perigo: true });
     if (!ok) return;
     try {
       const d = await post('/api/mesa/distribuicao/regerar', { ano: ctx.ano, filial_id: s.filialId, segmento_id: s.segmentoId, produto_id: s.produtoId });
@@ -712,6 +744,10 @@ export async function telaMesa(raiz, ctx, params) {
   }
 
   async function salvar() {
+    // Janela de ajuste numa agência validada: salvar devolve a agência para nova validação do GRD.
+    if (s.resumo.fluxo.status === 'VALIDADA' && !(await confirmar(
+      'A distribuição desta agência está validada. Ao salvar o ajuste, a agência volta para o rascunho e precisa ser enviada e validada de novo pelo GRD. A versão atual fica guardada.',
+      { titulo: 'Ajuste na janela do calendário', ok: 'Salvar e reabrir' }))) return;
     try {
       const situacao = await put(`/api/mesa/distribuicao/${s.dist.id}`, {
         itens: s.itens.map((i) => ({ grupo_id: i.grupo_id, meses: i.meses })),

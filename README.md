@@ -148,6 +148,16 @@ A "Memória de cálculo" na Mesa mostra $H_g$, as participações em saldo e em 
 - **Redistribuir diferença:** rateia o saldo entre os grupos não travados (🔓), proporcional à sugestão e
   limitado à alçada de cada um (sem limite no produto sem trava). Num produto que não aceita números negativos, nenhum
   grupo fica abaixo de zero: o que não couber fica como saldo. Grupos editados manualmente ficam travados automaticamente.
+- **Calendário do ciclo (v2.3):** em **Parâmetros do ciclo**, a janela de **distribuição** (abertura e fechamento,
+  ex.: 15/12/2026 a 15/01/2027) e as **janelas mensais de ajuste** (ex.: do dia 20 ao penúltimo dia útil do mês). O
+  botão "Gerar pela regra" cria as janelas do ano (dia de abertura e o n-ésimo dia de segunda a sexta antes do fim do
+  mês; feriados não entram) e o planejamento ajusta as datas de cada mês. Na janela de distribuição todos os meses podem
+  mudar; na janela de ajuste de um mês, só ele e os seguintes. Fora das janelas, a Mesa fica só para consulta para a
+  agência e o GRD; o **administrador** continua editando. O **planejador master** e o administrador prorrogam ou
+  antecipam o fechamento de uma janela (a abertura de uma janela que já começou não muda, e só janela futura sai do
+  calendário). Ajustar, na janela, uma agência **já validada** guarda a versão anterior e devolve a agência ao rascunho,
+  para enviar e validar de novo. **Enviar e validar valem a qualquer momento**, inclusive depois do fechamento. Ciclo
+  sem calendário funciona como antes (edição livre). A Mesa e o Painel mostram a janela aberta ou a próxima.
 - **Fluxo da agência no ciclo:** *Rascunho* (agência distribui; o GRD também pode ajustar) → *Enviada* (só o GRD
   ajusta, valida ou devolve com motivo) → *Validada* (bloqueia edição, regeração e reimportação de metas até o
   planejamento reabrir). O GRD pode validar direto um rascunho — inclusive a sugestão do modelo sem ajustes.
@@ -178,7 +188,7 @@ promoção ou no desligamento. Cada cadastro mostra o seu **Histórico** de vín
 
 **Exportar para Power BI** gera (XLSX ou CSV) as bases de vínculos com vigência, o realizado mensal por grupo
 (atribuído ao grupo e aos responsáveis vigentes no último dia de cada mês), as metas mensais por grupo (com os
-responsáveis vigentes em cada mês e a versão da repactuação) e as repactuações do ciclo — para
+responsáveis vigentes em cada mês e a versão da repactuação), as repactuações e o calendário do ciclo — para
 analisar o desempenho do grupo independente dos responsáveis e a trajetória de cada pessoa pelos grupos e carteiras.
 
 ## Importação
@@ -222,7 +232,15 @@ aleatório. Cada registro é processado em separado; os que têm vínculos ficam
 ### Painel
 
 O Painel mostra as agências em páginas (10, 20 ou 50 por página) e só calcula as da página aberta. Os filtros de
-**agência** e **GRD** (seleção múltipla, inclusive "Sem GRD") ficam guardados no navegador.
+**agência** e **GRD** (seleção múltipla, inclusive "Sem GRD") ficam guardados no navegador. Desde a v2.3 os
+indicadores do topo (validadas, aguardando o GRD, combinações fechadas) e os de estrutura das carteiras valem para
+**todas as agências do filtro**, não só para a página.
+
+### Metas da Matriz
+
+A tela lista as metas do ciclo com a situação de cada uma. Tem **pesquisa** (agência, segmento, produto, situação ou
+valor: "1500", "1.500" e "1.500,00" encontram a mesma meta) e **seleção múltipla** com **exclusão em massa**, com as
+mesmas duas confirmações dos Cadastros. Só saem metas de agências em rascunho no ciclo; as demais ficam, com o motivo.
 
 ## Dados de exemplo
 
@@ -234,7 +252,9 @@ Crédito Total, extras), 24 meses de histórico (out/2024–set/2026), posição
 inadimplência, crédito total e RDC; os produtos de fluxo ficam sem posição) e metas da Matriz do ciclo 2027. Também traz o **ciclo 2026 em andamento** (simulado), validado em janeiro e com movimentos no
 meio do ano na agência 0102: em 01/04 a gerente Fernanda Lima é contratada e assume o grupo Empresas Vale Norte
 (sem repactuar: a meta segue o grupo); em 01/07 nasce o grupo Varejo Vale Digital com a carteira C0102-02, e o
-segmento PF Varejo é repactuado a partir de julho, o que devolve a agência 0102 para o rascunho. O botão
+segmento PF Varejo é repactuado a partir de julho, o que devolve a agência 0102 para o rascunho. O ciclo 2026 tem
+calendário (distribuição de 15/12/2025 a 15/01/2026 e ajustes do dia 20 ao penúltimo dia útil de cada mês); o ciclo 2027
+fica sem calendário, com edição livre. O botão
 "Recarregar dados de exemplo" no Painel restaura esse estado.
 
 ## Acesso e perfis

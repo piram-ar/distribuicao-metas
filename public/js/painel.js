@@ -1,4 +1,5 @@
 import { get, post } from './api.js';
+import { textoSituacao, nomeJanela, dataBr } from '../shared/calendario.js';
 import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast, modal, multiSelecao, lerPreferencia, gravarPreferencia } from './ui.js';
 
 // Pendências de estrutura (GET /api/painel/estrutura), nas agências do escopo do usuário.
@@ -88,11 +89,17 @@ export async function telaPainel(raiz, ctx) {
 
   const salvar = () => gravarPreferencia('painel.filtros', filtros);
   let opcoesMontadas = false;
-
-  async function carregarPagina() {
-    const q = new URLSearchParams({ ano: ctx.ano, pagina, por_pagina: filtros.porPagina });
+  let estrutura = null;
+  const comFiltros = (q) => {
     if (filtros.filiais.length) q.set('filiais', filtros.filiais.join(','));
     if (filtros.grds.length) q.set('grds', filtros.grds.join(','));
+    return q;
+  };
+  // Filtro mudou: a lista, os indicadores do topo e os de estrutura são recalculados (v2.3).
+  const aplicarFiltros = () => Promise.all([carregarPagina(), carregarEstrutura()]);
+
+  async function carregarPagina() {
+    const q = comFiltros(new URLSearchParams({ ano: ctx.ano, pagina, por_pagina: filtros.porPagina }));
     const cartoes = raiz.querySelector('#p-cartoes');
     cartoes.classList.add('carregando');
     let dados;
@@ -116,13 +123,13 @@ export async function telaPainel(raiz, ctx) {
         rotulo: 'Agências', todos: 'Todas',
         opcoes: dados.opcoes.filiais.map((f) => ({ valor: f.id, rotulo: `${f.codigo_filial} · ${f.nome}` })),
         selecionados: filtros.filiais,
-        aoMudar: (lista) => { filtros.filiais = lista.map(Number); pagina = 1; salvar(); carregarPagina(); },
+        aoMudar: (lista) => { filtros.filiais = lista.map(Number); pagina = 1; salvar(); aplicarFiltros(); },
       });
       multiSelecao(raiz.querySelector('[data-filtro="grds"]'), {
         rotulo: 'GRD', todos: 'Todos',
         opcoes: [...dados.opcoes.grds.map((g) => ({ valor: g.id, rotulo: g.nome })), ...(dados.opcoes.sem_grd ? [{ valor: 0, rotulo: 'Sem GRD' }] : [])],
         selecionados: filtros.grds,
-        aoMudar: (lista) => { filtros.grds = lista.map(Number); pagina = 1; salvar(); carregarPagina(); },
+        aoMudar: (lista) => { filtros.grds = lista.map(Number); pagina = 1; salvar(); aplicarFiltros(); },
       });
       // Esconde os filtros quando o usuário só vê uma agência.
       raiz.querySelector('#p-filtros').hidden = dados.opcoes.filiais.length <= 1;
@@ -136,14 +143,27 @@ export async function telaPainel(raiz, ctx) {
     renderPaginacao(dados);
   }
 
+  const filtrado = () => filtros.filiais.length || filtros.grds.length;
+  const marcaFiltro = () => (filtrado() ? ' (filtro)' : '');
+
+  // Calendário do ciclo (v2.3): janela aberta (até quando), ou fechado e a próxima janela.
+  function kpiCalendario(cal) {
+    if (!cal || cal.modo === 'LIVRE') return '';
+    const titulo = cal.atual ? `${nomeJanela(cal.atual)} aberta` : 'Fora das janelas';
+    const valor = cal.atual ? `até ${dataBr(cal.atual.fim)}` : cal.proxima ? `abre ${dataBr(cal.proxima.inicio)}` : '—';
+    return `<div class="kpi ${cal.atual ? '' : 'alerta'}" title="${esc(textoSituacao(cal))}"><span class="icone i-calendario" aria-hidden="true"></span>
+      <span>${esc(titulo)}</span><strong>${esc(valor)}</strong>
+      <small>${esc(cal.atual ? (cal.modo === 'AJUSTE' ? 'Ajustes de ' + nomeJanela(cal.atual).replace('Ajuste de ', '') + ' em diante' : 'Todos os meses') : cal.proxima ? nomeJanela(cal.proxima) : 'Nenhuma janela futura')}</small></div>`;
+  }
+
   function renderKpis(dados) {
-    const pares = dados.itens.reduce((a, f) => a + f.pares, 0);
-    const fechados = dados.itens.reduce((a, f) => a + f.pares_fechados, 0);
-    const filtrado = filtros.filiais.length || filtros.grds.length;
+    const r = dados.resumo;
     raiz.querySelector('#p-kpis').innerHTML = `
-      <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas${filtrado ? ' (filtro)' : ''}</span><strong>${dados.resumo.validadas} / ${dados.resumo.agencias}</strong></div>
-      <div class="kpi ${dados.resumo.enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD</span><strong>${dados.resumo.enviadas}</strong></div>
-      <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas${dados.paginas > 1 ? ' (nesta página)' : ''}</span><strong>${fechados} / ${pares}</strong></div>
+      <div class="kpi"><span class="icone i-check" aria-hidden="true"></span><span>Agências validadas${marcaFiltro()}</span><strong>${r.validadas} / ${r.agencias}</strong></div>
+      <div class="kpi ${r.enviadas ? 'alerta' : ''}"><span class="icone i-relogio" aria-hidden="true"></span><span>Aguardando validação do GRD${marcaFiltro()}</span><strong>${r.enviadas}</strong></div>
+      <div class="kpi"><span class="icone i-documento-check" aria-hidden="true"></span><span>Combinações fechadas${marcaFiltro()}</span><strong>${r.pares_fechados} / ${r.pares}</strong>
+        ${r.sem_distribuicao ? `<small>${r.sem_distribuicao} ainda sem distribuição gerada</small>` : ''}</div>
+      ${kpiCalendario(dados.calendario)}
       <div class="kpi"><span class="icone i-metas" aria-hidden="true"></span><span>Pesos histórico / tamanho</span><strong>${ciclo.peso_historico_bp / 100}/${ciclo.peso_tamanho_carteira_bp / 100}</strong>
         <small>Tamanho: associados ${(ciclo.peso_associados_bp ?? 5000) / 100}% · saldo ${(10000 - (ciclo.peso_associados_bp ?? 5000)) / 100}%</small></div>`;
   }
@@ -177,18 +197,28 @@ export async function telaPainel(raiz, ctx) {
     salvar();
     opcoesMontadas = false;
     pagina = 1;
-    carregarPagina();
+    aplicarFiltros();
   });
 
-  const [estrutura] = await Promise.all([get('/api/painel/estrutura'), carregarPagina()]);
-  raiz.querySelector('#p-estrutura').innerHTML = Object.entries(INDICADORES).map(([chave, ind]) => {
-    const n = estrutura[chave].length;
-    return `<button type="button" class="kpi kpi-botao ${n ? 'alerta' : 'ok'}" data-indicador="${chave}" ${n ? '' : 'disabled'}>
-      <span class="icone ${ind.icone}" aria-hidden="true"></span><span>${esc(ind.titulo)}</span><strong>${n}</strong>
-      <small>${n ? 'Ver a lista' : 'Nenhuma pendência'}</small></button>`;
-  }).join('');
+  // Indicadores de estrutura, nas agências do filtro (v2.3).
+  async function carregarEstrutura() {
+    try {
+      estrutura = await get(`/api/painel/estrutura?${comFiltros(new URLSearchParams())}`);
+    } catch (e) {
+      erroToast(e);
+      return;
+    }
+    raiz.querySelector('#p-estrutura').innerHTML = Object.entries(INDICADORES).map(([chave, ind]) => {
+      const n = estrutura[chave].length;
+      return `<button type="button" class="kpi kpi-botao ${n ? 'alerta' : 'ok'}" data-indicador="${chave}" ${n ? '' : 'disabled'}>
+        <span class="icone ${ind.icone}" aria-hidden="true"></span><span>${esc(ind.titulo)}${marcaFiltro()}</span><strong>${n}</strong>
+        <small>${n ? 'Ver a lista' : 'Nenhuma pendência'}</small></button>`;
+    }).join('');
+  }
 
-  raiz.querySelectorAll('[data-indicador]').forEach((b) => b.addEventListener('click', () => {
+  raiz.querySelector('#p-estrutura').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-indicador]');
+    if (!b || b.disabled || !estrutura) return;
     const ind = INDICADORES[b.dataset.indicador];
     const linhas = estrutura[b.dataset.indicador];
     const podeCorrigir = ctx.pode('cadastros.editar');
@@ -206,7 +236,7 @@ export async function telaPainel(raiz, ctx) {
         corpo.querySelector('a')?.addEventListener('click', fechar);
       },
     });
-  }));
+  });
 
   raiz.querySelector('#p-exemplo')?.addEventListener('click', async () => {
     const ok = await confirmar('Todos os cadastros, metas, históricos e distribuições serão apagados e substituídos pelos dados de exemplo.',
@@ -219,4 +249,8 @@ export async function telaPainel(raiz, ctx) {
       ctx.renderizar();
     } catch (e) { erroToast(e); }
   });
+
+  // A lista vem primeiro: ela descarta os filtros salvos que não existem mais, antes da carga da estrutura.
+  await carregarPagina();
+  await carregarEstrutura();
 }

@@ -328,6 +328,17 @@ input.invalida, select.invalida { border-color: var(--erro); background: var(--e
 .aviso p { margin: 6px 0 0; }
 .aviso-alerta { background: var(--alerta-suave); border-color: var(--alerta-borda); }
 .aviso-erro { background: var(--erro-suave); border-color: var(--erro-borda); color: var(--erro-texto); }
+.aviso-ok { background: var(--ok-suave); border-color: var(--ok-borda); }
+
+/* ---------- Calendário do ciclo (v2.3) ---------- */
+#pr-calendario { max-width: 980px; margin-top: 16px; }
+#pr-calendario h3 { font-family: var(--fonte-titulo); font-size: 16px; margin: 18px 0 8px; }
+.linha-campos { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.linha-campos .campo { min-width: 160px; }
+.acoes-campos { display: flex; gap: 8px; flex-wrap: wrap; }
+.calendario-ajustes-cab { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.faixa-calendario { display: flex; gap: 10px; align-items: flex-start; }
+.faixa-calendario .icone { flex: 0 0 auto; margin-top: 2px; }
 
 /* ---------- Tabelas ---------- */
 .tabela-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
