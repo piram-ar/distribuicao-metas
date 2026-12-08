@@ -1,5 +1,5 @@
 import { get, post } from './api.js';
-import { textoSituacao, nomeJanela, dataBr } from '../shared/calendario.js';
+import { textoSituacao, nomeJanela, dataBr, dataDoInstante } from '../shared/calendario.js';
 import { esc, estadoVazio, formatarDataHora, confirmar, toast, erroToast, modal, multiSelecao, lerPreferencia, gravarPreferencia } from './ui.js';
 
 // Pendências de estrutura (GET /api/painel/estrutura), nas agências do escopo do usuário.
@@ -26,7 +26,10 @@ const INDICADORES = {
 // Selo da etapa do fluxo de cada agência no ciclo.
 function situacao(f) {
   const { fluxo } = f;
-  if (fluxo.status === 'VALIDADA') return ['ok', `Validada em ${formatarDataHora(fluxo.validado_em)}${fluxo.validado_por ? ` por ${fluxo.validado_por}` : ''}`];
+  if (fluxo.status === 'VALIDADA') {
+    const onde = fluxo.validado_pela === 'AGENCIA' ? 'Validada na agência' : 'Validada';
+    return ['ok', `${onde} em ${formatarDataHora(fluxo.validado_em)}${fluxo.validado_por ? ` por ${fluxo.validado_por}` : ''}`];
+  }
   if (fluxo.status === 'ENVIADA') return ['enviada', `Aguardando o GRD desde ${formatarDataHora(fluxo.enviado_em)}`];
   return f.pode_validar ? ['pronta', 'Pronta para enviar'] : ['andamento', 'Em distribuição'];
 }
@@ -70,7 +73,7 @@ export async function telaPainel(raiz, ctx) {
       <div>
         <h1>Painel do ciclo ${ctx.ano}</h1>
         <p class="sub">${ehGrd ? 'Agências sob a sua gestão: ajuste, valide ou devolva a distribuição de cada uma.'
-          : 'Acompanhamento do desdobramento das metas da Matriz por agência: distribuição → validação do GRD.'}</p>
+          : 'Acompanhamento do desdobramento das metas da Matriz por agência: distribuição → validação (na agência ou pelo GRD).'}</p>
       </div>
       ${ctx.meta.recursos?.recarregarExemplo && ctx.pode('admin.exemplo') ? '<button class="btn" id="p-exemplo" title="Apaga todos os dados e recarrega a cooperativa de exemplo">Recarregar dados de exemplo</button>' : ''}
     </header>
@@ -146,9 +149,13 @@ export async function telaPainel(raiz, ctx) {
   const filtrado = () => filtros.filiais.length || filtros.grds.length;
   const marcaFiltro = () => (filtrado() ? ' (filtro)' : '');
 
-  // Calendário do ciclo (v2.3): janela aberta (até quando), ou fechado e a próxima janela.
+  // Calendário do ciclo (v2.3): janela aberta (até quando), ou fechado e a próxima janela; ciclo pausado (v2.4).
   function kpiCalendario(cal) {
     if (!cal || cal.modo === 'LIVRE') return '';
+    if (cal.modo === 'PAUSADO') {
+      return `<div class="kpi alerta" title="${esc(textoSituacao(cal))}"><span class="icone i-calendario" aria-hidden="true"></span>
+        <span>Ciclo pausado</span><strong>${esc(dataDoInstante(cal.pausa.inicio))}</strong><small class="uma-linha">${esc(cal.pausa.motivo)}</small></div>`;
+    }
     const titulo = cal.atual ? `${nomeJanela(cal.atual)} aberta` : 'Fora das janelas';
     const valor = cal.atual ? `até ${dataBr(cal.atual.fim)}` : cal.proxima ? `abre ${dataBr(cal.proxima.inicio)}` : '—';
     return `<div class="kpi ${cal.atual ? '' : 'alerta'}" title="${esc(textoSituacao(cal))}"><span class="icone i-calendario" aria-hidden="true"></span>

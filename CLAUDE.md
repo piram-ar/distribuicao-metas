@@ -142,10 +142,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   esperam a transação aberta terminar. `desfazer: true` faz a validação simulada das cargas: roda tudo e desfaz no
   fim.
 - **Mudança de esquema vai nos dois bancos.** SQLite: `SCHEMA` em `src/db-sqlite.js` com `PRAGMA user_version`
-  (`VERSAO_ESQUEMA`, hoje 10); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
+  (`VERSAO_ESQUEMA`, hoje 11); coluna simples em `COLUNAS_NOVAS`; mudança de CHECK exige reconstrução (ver
   `migrarParaV2`); coluna cuja CHECK só cita ela mesma sai com `ALTER TABLE … DROP COLUMN` (ver `migrarParaV7` e `migrarParaV8`).
   MySQL: `ESQUEMA_MYSQL` em `src/db-mysql.js` com a versão em `metas_esquema`
-  (`VERSAO_ESQUEMA_MYSQL`, hoje 9); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
+  (`VERSAO_ESQUEMA_MYSQL`, hoje 10); cada versão nova ganha um passo em `prepararEsquema`, com `ALTER TABLE`
   idempotente (DDL no MySQL encerra a transação; um `GET_LOCK` evita duas instâncias migrando juntas).
   Toda migração ganha teste.
 - Referência circular `grupos_carteira.carteira_principal_id` → `carteiras`: no MySQL a FK
@@ -252,10 +252,24 @@ usuário (a SPA não recarrega só com mudança de hash).
   ajustada na janela de ajuste: a primeira alteração do par na janela grava a versão anterior em `distribuicao_versoes`
   (motivo "Janela de ajuste de <mês>/<ano> …", uma por par e janela; por isso a CHECK de `mes_inicio` passou a 1–12) e
   devolve a agência ao rascunho com evento REABRIR (a CHECK de `fluxo_eventos.evento` não mudou). Regerar na janela refaz
-  só de M em diante (`refazerDesde`, que mantém as versões). Enviar, validar, devolver, reabrir e repactuar não olham o
-  calendário. Editar janelas: `parametros.editar` (administrador e master); janela que já terminou só prorroga
+  só de M em diante (`refazerDesde`, que mantém as versões). Enviar, validar, devolver, reabrir e repactuar não olham as
+  janelas (desde a v2.4, o fluxo olha a pausa do ciclo). Editar janelas: `parametros.editar` (administrador e master); janela que já terminou só prorroga
   (fechamento ≥ hoje), janela em curso não muda a abertura, só janela futura é excluída. Os dados de exemplo põem o
   calendário no ciclo 2026; o 2027 fica sem calendário (os testes usam o 2027 com usuários de perfil).
+- Pausa do ciclo (v2.4; decisões do usuário em 08/12/2026): `ciclo_pausas` (ano, inicio/fim como instantes ISO, motivo,
+  pausado_por, retomado_por; uma aberta por ciclo: índice parcial no SQLite, coluna gerada `aberta_ano` no MySQL, e a
+  aplicação confere antes). `pausarCiclo`/`retomarCiclo` em `src/calendario.js` (`parametros.editar`: administrador e
+  master). Com pausa aberta, `situacaoCalendario` devolve o modo **PAUSADO** (vale mais que as janelas e também sem
+  calendário; `janela` guarda o modo que valeria). Só o **administrador** edita (`exigirEdicao`) e movimenta o fluxo:
+  enviar, validar, validar na agência, devolver e reabrir passam por `exigirCicloSemPausa` no `etapa` de `src/api.js`.
+  Repactuar e regerar o ciclo (planejamento) não olham a pausa. A pausa não muda nem prorroga as datas das janelas.
+- Validação do GRD opcional (v2.4): `ciclos.validacao_grd_obrigatoria` (padrão 0 = não obrigatória). Desligada, a agência
+  valida o próprio rascunho (`validarNaAgencia`, rota `/api/mesa/validar-agencia`, permissão `mesa.validar_agencia`:
+  planejador agência e administrador; não exige GRD vinculado, exige estar sem pendências). `fluxo_filial.validado_pela`
+  = AGENCIA ou GRD (`validarFilial`); volta a nulo ao reabrir, devolver ou ajustar na janela. A migração marcou as
+  validações anteriores como GRD. Não dê `mesa.validar` à agência: ela libera editar a distribuição enviada.
+  `resumoFilial` devolve `validacao_grd_obrigatoria` e `pode_validar_agencia`.
+- Mesa sem a coluna "Realizado 12m" (v2.4, pedido do usuário): o valor segue no motor, em `distribuicao_itens` e na API.
 - Painel (v2.3): os indicadores do topo valem para todas as agências do filtro: `contarCombinacoes` (`src/mesa.js`)
   conta as combinações fechadas com poucas consultas e o mesmo critério do `resumoFilial` (soma, trava e estrutura;
   combinação sem distribuição gerada conta à parte); `/api/painel/estrutura` recebe os filtros (`filiaisDoFiltro`).
@@ -339,9 +353,11 @@ usuário (a SPA não recarrega só com mudança de hash).
 | Painel e Mesa (consulta) | todas | todas | agências sob gestão | agências vinculadas |
 | Mesa: editar no rascunho | ✓ | — | ✓ | ✓ |
 | Enviar para validação | ✓ | — | — | ✓ |
+| Validar na agência, sem o GRD (v2.4; se o ciclo não exige o GRD) | ✓ | — | — | ✓ |
 | Editar enviada, validar, devolver | ✓ | — | ✓ | — |
 | Reabrir agência validada | ✓ | ✓ | — | — |
 | Repactuar a partir de um mês (v1.8) | ✓ | ✓ | — | — |
+| Pausar e retomar o ciclo; exigir o GRD no ciclo (v2.4) | ✓ | ✓ | — | — |
 | Metas, parâmetros, cadastros, importação, exportação | ✓ | ✓ | — | — |
 | Usuários, auditoria, recarga de exemplo | ✓ | — | — | — |
 
@@ -420,11 +436,11 @@ usuário (a SPA não recarrega só com mudança de hash).
   aplicação do pacote em modo produção com login local). Testar num servidor de homologação antes da produção.
 - MySQL validado com um 8.0.46 local (Windows, portátil) até a v1.6.0: a suíte completa, as mensagens de conexão e
   TLS, a cópia SQLite → MySQL e a aplicação do pacote no navegador. Falta validar com o servidor e a rede reais da
-  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6), a v2.1.0 (esquema 7), a v2.2.0 (esquema 8) e a v2.3.0 (esquema 9) não rodaram num MySQL**: o MySQL portátil não estava
+  cooperativa. **A v1.7.0 (esquema MySQL 3), a v1.8.0 (esquema 4), a v1.9.0 (esquema 5), a v2.0.0 (esquema 6), a v2.1.0 (esquema 7), a v2.2.0 (esquema 8), a v2.3.0 (esquema 9) e a v2.4.0 (esquema 10) não rodaram num MySQL**: o MySQL portátil não estava
   mais na máquina. Rodar `npm run test:mysql` antes de publicar.
 - O pacote Windows (`empacotar.ps1`) não leva o `node_modules`: lá só há SQLite.
 - O Painel faz várias consultas por agência; desde a v2.1 só as da página (10, 20 ou 50), mas com latência alta até o MySQL uma página de 50 ainda pode demorar.
-- A aba Estrutura e o Painel paginado não foram vistos a 390 e 820 px (a janela do navegador de teste não redimensionou); só a 1920 px, nos dois temas.
+- A aba Estrutura, o Painel paginado e as telas da v2.4 (pausa e validação na agência) não foram vistos a 390 e 820 px (a janela do navegador de teste não redimensionou); só a 1920 px, nos dois temas.
 
 - O `instalar.ps1` ainda não rodou de ponta a ponta numa VM (só validação de sintaxe e testes parciais).
 - O login com um tenant real do Entra ID não foi testado (apenas cliente simulado e descoberta OIDC real).

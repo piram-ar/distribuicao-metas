@@ -3,6 +3,7 @@
 // edição: janela que já terminou só pode ser prorrogada (novo fechamento a partir de hoje); janela em curso não muda
 // a abertura; só janela futura é excluída; janelas de ajuste não se sobrepõem. Quem edita: parametros.editar
 // (administrador e planejador master). "Hoje" é a data local do servidor, como nos vínculos (src/vinculos.js).
+// v2.4: pausa do ciclo para manutenção (ciclo_pausas; não mexe nas datas) e a opção "validação do GRD obrigatória".
 import { ErroNegocio } from './erros.js';
 import { hoje } from './vinculos.js';
 import {
@@ -18,16 +19,19 @@ async function cicloExistente(db, ano) {
 }
 
 const listarAjustes = (db, ano) => db.all('SELECT * FROM ciclo_janelas WHERE ano_ciclo = ? ORDER BY mes', ano);
+export const pausaAberta = async (db, ano) => (await db.get('SELECT * FROM ciclo_pausas WHERE ano_ciclo = ? AND fim IS NULL', ano)) ?? null;
 
-// Situação de hoje (modo, janela atual e próxima): base da trava de edição da Mesa.
+// Situação de hoje (modo, janela atual e próxima, pausa): base da trava de edição da Mesa e do fluxo.
 export async function situacaoDoCiclo(db, ano, { dia = hoje() } = {}) {
   const ciclo = await cicloExistente(db, ano);
-  return situacaoCalendario(ciclo, await listarAjustes(db, ano), dia);
+  return situacaoCalendario(ciclo, await listarAjustes(db, ano), dia, await pausaAberta(db, ano));
 }
 
 export async function obterCalendario(db, ano) {
   const ciclo = await cicloExistente(db, ano);
   const ajustes = await listarAjustes(db, ano);
+  const pausas = await db.all('SELECT * FROM ciclo_pausas WHERE ano_ciclo = ? ORDER BY inicio DESC, id DESC', ano);
+  const pausa = pausas.find((x) => x.fim === null) ?? null;
   const dia = hoje();
   return {
     ano,
@@ -35,8 +39,47 @@ export async function obterCalendario(db, ano) {
     distribuicao: { inicio: ciclo.distribuicao_inicio ?? null, fim: ciclo.distribuicao_fim ?? null },
     ajustes,
     janelas: janelasDoCiclo(ciclo, ajustes),
-    situacao: situacaoCalendario(ciclo, ajustes, dia),
+    situacao: situacaoCalendario(ciclo, ajustes, dia, pausa),
+    pausa,
+    pausas,
+    validacao_grd_obrigatoria: Number(ciclo.validacao_grd_obrigatoria ?? 0) === 1,
   };
+}
+
+// ---------------------------------------------------------------- Pausa do ciclo (v2.4)
+
+// Pausa o ciclo para manutenção: a Mesa fica só para consulta e o fluxo (enviar, validar, devolver, reabrir) para, para
+// quem não é administrador (src/mesa.js). As datas das janelas não mudam. Motivo obrigatório (aparece para todos).
+export async function pausarCiclo(db, ano, { motivo } = {}, { usuario = null } = {}) {
+  await cicloExistente(db, ano);
+  const texto = String(motivo ?? '').trim();
+  if (!texto) throw new ErroNegocio(422, 'Informe o motivo da pausa (ele aparece para as agências e os GRDs).');
+  if (texto.length > 500) throw new ErroNegocio(422, 'O motivo da pausa pode ter até 500 caracteres.');
+  await db.transacao(async () => {
+    if (await pausaAberta(db, ano)) throw new ErroNegocio(409, `O ciclo ${ano} já está pausado.`);
+    await db.run('INSERT INTO ciclo_pausas (ano_ciclo, inicio, fim, motivo, pausado_por, retomado_por) VALUES (?, ?, NULL, ?, ?, NULL)',
+      ano, agora(), texto, usuario);
+  });
+  return obterCalendario(db, ano);
+}
+
+export async function retomarCiclo(db, ano, { usuario = null } = {}) {
+  await cicloExistente(db, ano);
+  await db.transacao(async () => {
+    const pausa = await pausaAberta(db, ano);
+    if (!pausa) throw new ErroNegocio(409, `O ciclo ${ano} não está pausado.`);
+    await db.run('UPDATE ciclo_pausas SET fim = ?, retomado_por = ? WHERE id = ?', agora(), usuario, pausa.id);
+  });
+  return obterCalendario(db, ano);
+}
+
+// Validação do GRD obrigatória no ciclo (v2.4; padrão: não). Desligada, a agência pode validar a própria distribuição
+// sem enviar ao GRD. Ligar não desfaz as agências já validadas por elas mesmas.
+export async function definirValidacaoGrd(db, ano, { obrigatoria } = {}) {
+  await cicloExistente(db, ano);
+  if (typeof obrigatoria !== 'boolean') throw new ErroNegocio(422, 'Informe se a validação do GRD é obrigatória (sim ou não).');
+  await db.run('UPDATE ciclos SET validacao_grd_obrigatoria = ?, atualizado_em = ? WHERE ano = ?', obrigatoria ? 1 : 0, agora(), ano);
+  return obterCalendario(db, ano);
 }
 
 function lerData(valor, rotulo) {

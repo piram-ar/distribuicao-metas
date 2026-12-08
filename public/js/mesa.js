@@ -17,6 +17,13 @@ const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOL
 // Responsáveis do grupo (gerado na sugestão). A Mesa agrupa pelo gerente e filtra por qualquer um deles.
 const PAPEIS = [['gerente', 'Gerente de negócios'], ['assistente', 'Assistente de negócios'], ['promotor', 'Promotor de negócios']];
 
+// Selo da agência validada, com a origem (v2.4: na agência, sem o GRD, ou pelo GRD).
+function textoValidada(fluxo) {
+  const quem = fluxo.validado_por ? ` por ${fluxo.validado_por}` : '';
+  const onde = fluxo.validado_pela === 'AGENCIA' ? 'Validada na agência' : 'Validada';
+  return `${onde} em ${formatarDataHora(fluxo.validado_em)}${quem}`;
+}
+
 export async function telaMesa(raiz, ctx, params) {
   if (!ctx.ano) {
     raiz.innerHTML = estadoVazio('Nenhum ciclo de metas cadastrado.', 'Crie um ciclo em Parâmetros ou importe as metas da Matriz.');
@@ -75,12 +82,15 @@ export async function telaMesa(raiz, ctx, params) {
 
   // Edição conforme a etapa: rascunho = agência e GRD; enviada = só o GRD; validada = ninguém, salvo na janela de ajuste
   // (a alteração devolve a agência para nova validação). Calendário do ciclo (v2.3): fora das janelas só o administrador
-  // edita; na janela de ajuste do mês M, só M em diante (o servidor confere o mesmo em exigirEdicao).
+  // edita; na janela de ajuste do mês M, só M em diante (o servidor confere o mesmo em exigirEdicao). Ciclo pausado
+  // (v2.4): só o administrador edita e movimenta o fluxo.
   const ehAdmin = () => ctx.sessao.usuario.perfil === 'ADMINISTRADOR';
+  const pausadoParaMim = () => s.resumo?.calendario?.modo === 'PAUSADO' && !ehAdmin();
   function podeEditarNaEtapa() {
     const status = s.resumo?.fluxo.status;
     const modo = s.resumo?.calendario?.modo;
     if (!ctx.pode('mesa.editar')) return false;
+    if (pausadoParaMim()) return false;
     if (status === 'VALIDADA' && modo !== 'AJUSTE') return false;
     if (modo === 'FECHADO' && !ehAdmin()) return false;
     return status !== 'ENVIADA' || ctx.pode('mesa.validar');
@@ -131,25 +141,30 @@ export async function telaMesa(raiz, ctx, params) {
 
   function acoesFluxo(r) {
     const { fluxo } = r;
-    const bloqueio = s.sujo ? 'Salve ou descarte as alterações antes.' : r.pendencias.join('\n');
-    const botao = (id, texto, habilitado, dica, primario = true) => `<span class="dica-bloqueio" title="${esc(habilitado ? '' : dica)}">
-      <button class="btn${primario ? ' btn-primario' : ''}" id="${id}" ${habilitado && !s.sujo ? '' : 'disabled'}>${esc(texto)}</button></span>`;
+    // Ciclo pausado (v2.4): os botões do fluxo ficam desabilitados com o motivo, para quem não é administrador.
+    const pausado = pausadoParaMim();
+    const bloqueio = pausado ? textoSituacao(r.calendario) : s.sujo ? 'Salve ou descarte as alterações antes.' : r.pendencias.join('\n');
+    const botao = (id, texto, habilitado, dica, primario = true) => `<span class="dica-bloqueio" title="${esc(habilitado && !pausado ? '' : pausado ? bloqueio : dica)}">
+      <button class="btn${primario ? ' btn-primario' : ''}" id="${id}" ${habilitado && !s.sujo && !pausado ? '' : 'disabled'}>${esc(texto)}</button></span>`;
     if (fluxo.status === 'VALIDADA') {
-      return `<span class="selo selo-ok">Validada em ${esc(formatarDataHora(fluxo.validado_em))}${fluxo.validado_por ? ` por ${esc(fluxo.validado_por)}` : ''}</span>
-        ${ctx.pode('mesa.reabrir') ? '<button class="btn" id="m-reabrir">Reabrir distribuição</button>' : ''}`;
+      return `<span class="selo selo-ok">${esc(textoValidada(fluxo))}</span>
+        ${ctx.pode('mesa.reabrir') ? botao('m-reabrir', 'Reabrir distribuição', true, '', false) : ''}`;
     }
     const partes = [];
     if (fluxo.status === 'ENVIADA') {
       partes.push(`<span class="selo selo-enviada">Enviada em ${esc(formatarDataHora(fluxo.enviado_em))}${fluxo.enviado_por ? ` por ${esc(fluxo.enviado_por)}` : ''}</span>`);
-      if (ctx.pode('mesa.devolver')) partes.push('<button class="btn" id="m-devolver">Devolver para a agência</button>');
+      if (ctx.pode('mesa.devolver')) partes.push(botao('m-devolver', 'Devolver para a agência', true, '', false));
       if (ctx.pode('mesa.validar')) partes.push(botao('m-validar', 'Validar distribuição', r.pode_validar, bloqueio));
       if (!ctx.pode('mesa.validar')) partes.push('<span class="muted">Aguardando a validação do GRD.</span>');
       return partes.join('');
     }
+    // v2.4: a agência escolhe entre enviar ao GRD e validar na própria agência (se o ciclo não exige o GRD).
+    const validaNaAgencia = ctx.pode('mesa.validar_agencia') && !ctx.pode('mesa.validar') && !r.validacao_grd_obrigatoria;
     if (ctx.pode('mesa.enviar')) {
       const dica = !r.grd ? 'A agência não tem GRD vinculado no cadastro.' : bloqueio;
-      partes.push(botao('m-enviar', 'Enviar para validação do GRD', r.pode_enviar, dica, !ctx.pode('mesa.validar')));
+      partes.push(botao('m-enviar', 'Enviar para validação do GRD', r.pode_enviar, dica, !ctx.pode('mesa.validar') && !validaNaAgencia));
     }
+    if (validaNaAgencia) partes.push(botao('m-validar-agencia', 'Validar na agência', r.pode_validar_agencia, bloqueio));
     if (ctx.pode('mesa.validar')) {
       partes.push(botao('m-validar', ctx.pode('mesa.enviar') ? 'Validar direto' : 'Validar (sem envio da agência)', r.pode_validar, bloqueio));
     }
@@ -157,13 +172,14 @@ export async function telaMesa(raiz, ctx, params) {
     return partes.join('');
   }
 
-  // Faixa do calendário do ciclo (v2.3): janela aberta, fechada ou a próxima. Sem calendário, nada aparece.
+  // Faixa do calendário do ciclo (v2.3): janela aberta, fechada ou a próxima; ciclo pausado (v2.4). Sem calendário e sem
+  // pausa, nada aparece.
   function faixaCalendario(r) {
     const cal = r.calendario;
     if (!cal || cal.modo === 'LIVRE') return '';
-    const fechado = cal.modo === 'FECHADO';
+    const fechado = cal.modo === 'FECHADO' || cal.modo === 'PAUSADO';
     const extra = fechado && ehAdmin() && ctx.pode('mesa.editar') ? ' Como administrador, você pode editar mesmo assim (fica na auditoria).'
-      : cal.modo === 'AJUSTE' && r.fluxo.status === 'VALIDADA' && ctx.pode('mesa.editar') ? ' Ao salvar um ajuste, a agência volta para nova validação do GRD.' : '';
+      : cal.modo === 'AJUSTE' && r.fluxo.status === 'VALIDADA' && ctx.pode('mesa.editar') ? ' Ao salvar um ajuste, a agência volta para o rascunho e precisa ser validada de novo.' : '';
     return `<div class="aviso ${fechado ? 'aviso-alerta' : 'aviso-ok'} faixa-calendario" role="status"><span class="icone i-calendario" aria-hidden="true"></span>
       <span>${esc(textoSituacao(cal) + extra)}</span></div>`;
   }
@@ -174,6 +190,9 @@ export async function telaMesa(raiz, ctx, params) {
     const produtos = [...new Map(r.pares.map((p) => [p.produto_id, p.produto_nome])).entries()];
     const fechados = r.pares.filter((p) => situacaoPar(p).classe === 'ok').length;
     const indiceEtapa = ETAPAS.findIndex(([k]) => k === r.fluxo.status);
+    // v2.4: a validação do GRD é opcional; validada na agência, a etapa do GRD aparece como dispensada.
+    const rotuloEtapa = (k, rotulo) => (k === 'ENVIADA' && r.fluxo.validado_pela === 'AGENCIA' ? 'Validação do GRD (dispensada)'
+      : k === 'ENVIADA' && !r.validacao_grd_obrigatoria && r.fluxo.status === 'RASCUNHO' ? 'Validação do GRD (opcional)' : rotulo);
     const devolucao = r.fluxo.status === 'RASCUNHO' && r.eventos[0]?.evento === 'DEVOLVER' ? r.eventos[0] : null;
 
     elResumo.innerHTML = `
@@ -183,7 +202,7 @@ export async function telaMesa(raiz, ctx, params) {
           <p class="sub">${fechados} de ${r.pares.length} combinações Segmento × Produto fechadas · GRD: ${r.grd ? esc(r.grd.nome) : '<span class="txt-erro">não vinculado</span>'}.
             Clique em uma célula para abri-la na mesa.</p>
           <div class="fluxo-etapas" aria-label="Etapas do fluxo">${ETAPAS.map(([k, rotulo], i) =>
-            `<span class="${i < indiceEtapa || r.fluxo.status === 'VALIDADA' ? 'feita' : i === indiceEtapa ? 'atual' : ''}">${i + 1}. ${esc(rotulo)}</span>`).join('→')}</div>
+            `<span class="${i < indiceEtapa || r.fluxo.status === 'VALIDADA' ? 'feita' : i === indiceEtapa ? 'atual' : ''}">${i + 1}. ${esc(rotuloEtapa(k, rotulo))}</span>`).join('→')}</div>
         </div>
         <div class="resumo-acoes">${acoesFluxo(r)}</div>
       </div>
@@ -231,6 +250,10 @@ export async function telaMesa(raiz, ctx, params) {
     elResumo.querySelector('#m-enviar')?.addEventListener('click', () => etapa('enviar', {
       mensagem: 'A distribuição de todos os segmentos e produtos vai para a validação do GRD. Depois do envio, a agência não edita mais, a menos que o GRD devolva.',
       titulo: 'Enviar para validação', ok: 'Enviar', sucesso: 'Distribuição enviada para o GRD.',
+    }));
+    elResumo.querySelector('#m-validar-agencia')?.addEventListener('click', () => etapa('validar-agencia', {
+      mensagem: 'A distribuição da agência (sugestão do modelo e ajustes já salvos) será validada aqui mesmo, sem a validação do GRD, e ficará bloqueada para edição. Para mudar depois, o planejamento precisa reabrir. Confirma?',
+      titulo: 'Validar na agência', ok: 'Validar', sucesso: 'Distribuição validada pela agência.',
     }));
     elResumo.querySelector('#m-validar')?.addEventListener('click', () => etapa('validar', {
       mensagem: r.fluxo.status === 'RASCUNHO'
@@ -337,7 +360,8 @@ export async function telaMesa(raiz, ctx, params) {
 
   function motivoLeitura() {
     const status = s.resumo.fluxo.status;
-    if (status === 'VALIDADA') return 'validada pelo GRD';
+    if (pausadoParaMim()) return 'ciclo pausado para manutenção';
+    if (status === 'VALIDADA') return s.resumo.fluxo.validado_pela === 'AGENCIA' ? 'validada pela agência' : 'validada pelo GRD';
     if (s.resumo.calendario?.modo === 'FECHADO' && ctx.pode('mesa.editar')) return 'fora das janelas do calendário do ciclo';
     if (status === 'ENVIADA' && ctx.pode('mesa.editar')) return 'enviada para validação do GRD';
     return 'seu perfil acompanha a distribuição';
@@ -414,7 +438,6 @@ export async function telaMesa(raiz, ctx, params) {
           <thead>
             <tr>
               <th class="col-nome" scope="col">Gerente / Grupo de carteira</th>
-              <th scope="col">Realizado 12m</th>
               <th scope="col">Meta sugerida anual</th>
               <th scope="col">Meta ajustada anual</th>
               <th scope="col">% vs sugerido</th>
@@ -426,7 +449,7 @@ export async function telaMesa(raiz, ctx, params) {
             ${[...porGerente.entries()].map(([gerenteId, itens]) => `
               <tr class="linha-gerente" data-gerente="${gerenteId}">
                 <th scope="rowgroup" class="col-nome">${esc(itens[0].gerente_nome ?? 'Sem gerente de negócios')} <span class="muted">· ${itens.length} grupo(s)</span></th>
-                <td data-k="real"></td><td data-k="sug"></td><td data-k="aj"></td><td data-k="dp"></td>
+                <td data-k="sug"></td><td data-k="aj"></td><td data-k="dp"></td>
                 ${MESES.map((_, m) => `<td data-k="m${m}"></td>`).join('')}<td></td>
               </tr>
               ${itens.map((it) => `
@@ -435,7 +458,6 @@ export async function telaMesa(raiz, ctx, params) {
                     ${it.encerrado ? '<span class="selo">saiu do segmento</span>' : ''}
                     <small class="grupo-carteiras">${esc(it.carteiras.map((c) => c.codigo_carteira).join(', '))}</small>
                     ${equipe(it) ? `<small class="grupo-equipe">${esc(equipe(it))}</small>` : ''}</th>
-                  <td class="num">${esc(fmt(it.realizado_12m))}</td>
                   <td class="num">${esc(fmt(it.sugerido_anual))}</td>
                   <td class="cel-anual"><input class="cel" data-col="anual" inputmode="decimal" aria-label="Meta ajustada anual ${esc(it.grupo_nome)}" ${ro || it.encerrado ? 'disabled' : ''}></td>
                   <td class="num" data-k="dp"></td>
@@ -447,12 +469,12 @@ export async function telaMesa(raiz, ctx, params) {
           <tfoot>
             <tr class="linha-total" id="t-total">
               <th scope="row" class="col-nome">Total distribuído</th>
-              <td data-k="real"></td><td data-k="sug"></td><td data-k="aj"></td><td data-k="dp"></td>
+              <td data-k="sug"></td><td data-k="aj"></td><td data-k="dp"></td>
               ${MESES.map((_, m) => `<td data-k="m${m}"></td>`).join('')}<td></td>
             </tr>
             <tr class="linha-sugestao" id="t-sug">
               <th scope="row" class="col-nome">Sugestão do motor</th>
-              <td></td><td></td><td></td><td></td>
+              <td></td><td></td><td></td>
               ${MESES.map((_, m) => `<td data-k="m${m}"></td>`).join('')}<td></td>
             </tr>
           </tfoot>
@@ -612,7 +634,6 @@ export async function telaMesa(raiz, ctx, params) {
     const preencher = (cel, itens, comVariacao = true) => {
       const sug = soma(itens.map((i) => i.sugerido_anual));
       const aj = soma(itens.map((i) => i.ajustado));
-      cel.real.textContent = fmt(soma(itens.map((i) => i.realizado_12m)));
       cel.sug.textContent = fmt(sug);
       cel.aj.textContent = fmt(aj);
       if (comVariacao) cel.dp.textContent = formatarPct(variacaoPercentual(aj, sug));
@@ -620,7 +641,7 @@ export async function telaMesa(raiz, ctx, params) {
     };
     for (const [gerenteId, cel] of s.refs.gerentes) {
       const visiveis = s.itens.filter((i) => chaveGerente(i) === gerenteId && !i.refs.tr.hidden);
-      cel.real.closest('tr').hidden = visiveis.length === 0;
+      cel.sug.closest('tr').hidden = visiveis.length === 0;
       if (visiveis.length) preencher(cel, visiveis);
     }
     preencher(s.refs.total, s.itens);
@@ -696,7 +717,7 @@ export async function telaMesa(raiz, ctx, params) {
     const desde = s.resumo.calendario?.modo === 'AJUSTE' ? mesTrava() : s.dist.mes_inicio;
     const ok = await confirmar(`A sugestão será recalculada com o histórico, a posição das carteiras, a composição atual dos grupos e os parâmetros do ciclo. ${desde > 1
       ? `Os ajustes salvos de ${MESES[desde - 1]} a Dez desta combinação serão substituídos; Jan${desde > 2 ? ` a ${MESES[desde - 2]}` : ''} fica${desde > 2 ? 'm' : ''} como está${desde > 2 ? 'ão' : ''}.`
-      : 'Todos os ajustes salvos desta combinação serão substituídos.'}${s.resumo.fluxo.status === 'VALIDADA' ? ' A agência volta para nova validação do GRD.' : ''}`,
+      : 'Todos os ajustes salvos desta combinação serão substituídos.'}${s.resumo.fluxo.status === 'VALIDADA' ? ' A agência volta para o rascunho e precisa ser validada de novo.' : ''}`,
     { titulo: 'Regerar sugestão', ok: 'Regerar', perigo: true });
     if (!ok) return;
     try {
@@ -750,9 +771,9 @@ export async function telaMesa(raiz, ctx, params) {
   }
 
   async function salvar() {
-    // Janela de ajuste numa agência validada: salvar devolve a agência para nova validação do GRD.
+    // Janela de ajuste numa agência validada: salvar devolve a agência para o rascunho, para nova validação.
     if (s.resumo.fluxo.status === 'VALIDADA' && !(await confirmar(
-      'A distribuição desta agência está validada. Ao salvar o ajuste, a agência volta para o rascunho e precisa ser enviada e validada de novo pelo GRD. A versão atual fica guardada.',
+      `A distribuição desta agência está validada. Ao salvar o ajuste, a agência volta para o rascunho e precisa ser validada de novo${s.resumo.validacao_grd_obrigatoria ? ' pelo GRD' : ' (na agência ou pelo GRD)'}. A versão atual fica guardada.`,
       { titulo: 'Ajuste na janela do calendário', ok: 'Salvar e reabrir' }))) return;
     try {
       const situacao = await put(`/api/mesa/distribuicao/${s.dist.id}`, {

@@ -94,14 +94,14 @@ export const EXPORTACOES = {
   },
   metas_grupo_mes: {
     titulo: 'Metas mensais por grupo de carteira',
-    descricao: 'Meta sugerida pelo modelo e meta ajustada de cada grupo, mês a mês, com os responsáveis (gerente, assistente e promotor) vigentes no último dia de cada mês, a versão da distribuição (repactuações) e a etapa do fluxo da agência no ciclo.',
+    descricao: 'Meta sugerida pelo modelo e meta ajustada de cada grupo, mês a mês, com os responsáveis (gerente, assistente e promotor) vigentes no último dia de cada mês, a versão da distribuição (repactuações) e a etapa do fluxo da agência no ciclo (validado_pela: AGENCIA, sem o GRD, ou GRD).',
     // A meta pertence ao grupo; quem responde por ela em cada mês vem do histórico, como no realizado.
     sql: (db, FIM_DO_MES = db.sql.fimDoMes("d.ano_ciclo || '-' || CASE WHEN m.mes < 10 THEN '0' ELSE '' END || m.mes")) => `SELECT d.ano_ciclo, m.mes,
         f.codigo_filial, f.nome AS agencia, s.codigo AS codigo_segmento, g.id AS id_grupo, g.nome AS grupo,
         ${colunasResponsaveis}, p.codigo AS codigo_produto, p.nome AS produto,
         m.valor_sugerido / 100.0 AS meta_sugerida, m.valor_ajustado / 100.0 AS meta_ajustada,
         d.versao, d.mes_inicio AS repactuada_desde_mes, CASE WHEN m.mes < d.mes_inicio THEN 'PACTUADO' ELSE 'VIGENTE' END AS periodo,
-        COALESCE(ff.status, 'RASCUNHO') AS situacao, ff.validado_em, ff.validado_por
+        COALESCE(ff.status, 'RASCUNHO') AS situacao, ff.validado_em, ff.validado_por, ff.validado_pela
       FROM distribuicao_mensal m JOIN distribuicao_itens i ON i.id = m.item_id JOIN distribuicoes d ON d.id = i.distribuicao_id
       JOIN grupos_carteira g ON g.id = i.grupo_carteira_id
       ${PAPEIS.map(({ papel, tabela, coluna }) => `LEFT JOIN vinculos_grupo_${papel} v_${papel} ON v_${papel}.grupo_carteira_id = g.id
@@ -134,6 +134,13 @@ export const EXPORTACOES = {
         SELECT ano_ciclo, 'AJUSTE', mes, inicio, fim, observacao FROM ciclo_janelas) u
       WHERE u.ano_ciclo = ?
       ORDER BY u.abertura, u.tipo`,
+    porCiclo: true,
+  },
+  pausas_ciclo: {
+    titulo: 'Pausas do ciclo',
+    descricao: 'Cada pausa do ciclo para manutenção (v2.4): início, retomada (vazia enquanto o ciclo está pausado), motivo e quem pausou e retomou.',
+    sql: `SELECT ano_ciclo, inicio, fim AS retomada, motivo, pausado_por, retomado_por FROM ciclo_pausas
+      WHERE ano_ciclo = ? ORDER BY inicio, id`,
     porCiclo: true,
   },
 };

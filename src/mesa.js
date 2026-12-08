@@ -26,11 +26,13 @@ export async function obterCiclo(db, ano) {
 
 // ---------------------------------------------------------------- Fluxo de validação
 // RASCUNHO: a agência (e o GRD) distribuem → ENVIADA: só o GRD ajusta, valida ou devolve →
-// VALIDADA: bloqueada; o planejamento (master/administrador) pode reabrir.
+// VALIDADA: bloqueada; o planejamento (master/administrador) pode reabrir. Desde a v2.4 a validação do GRD é opcional
+// (ciclos.validacao_grd_obrigatoria, padrão não): a agência pode validar o próprio rascunho (validado_pela = AGENCIA).
+// Com o ciclo pausado (v2.4), só o administrador edita e movimenta o fluxo.
 
 export async function fluxoDaFilial(db, ano, filialId) {
   return await db.get('SELECT * FROM fluxo_filial WHERE ano_ciclo = ? AND filial_id = ?', ano, filialId)
-    || { ano_ciclo: ano, filial_id: filialId, status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null };
+    || { ano_ciclo: ano, filial_id: filialId, status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null, validado_pela: null };
 }
 
 async function eventosDaFilial(db, ano, filialId) {
@@ -42,21 +44,31 @@ async function eventosDaFilial(db, ano, filialId) {
 //  - calendario: situação de hoje (null na chamada interna);
 //  - mesMinimo: primeiro mês que o usuário pode mudar (na janela de ajuste do mês M, M; senão 1);
 //  - reabrir: true quando a agência está validada e a janela de ajuste está aberta: a alteração a devolve para o
-//    rascunho, para nova validação do GRD (decisão do usuário, 02/12/2026).
-// O administrador edita fora das janelas e em qualquer mês; o planejador master prorroga as janelas em Parâmetros.
+//    rascunho, para nova validação (decisão do usuário, 02/12/2026).
+// O administrador edita fora das janelas, com o ciclo pausado e em qualquer mês; o planejador master prorroga as janelas
+// e pausa o ciclo em Parâmetros.
 export async function exigirEdicao(db, ano, filialId, usuario = null) {
   const { status } = await fluxoDaFilial(db, ano, filialId);
   const calendario = usuario ? await situacaoDoCiclo(db, ano) : null;
   const admin = usuario?.perfil === 'ADMINISTRADOR';
   const ajuste = calendario?.modo === 'AJUSTE';
+  if (calendario?.modo === 'PAUSADO' && !admin) throw new ErroNegocio(409, textoSituacao(calendario));
   if (status === 'VALIDADA' && !ajuste) {
-    throw new ErroNegocio(409, 'A distribuição desta agência já foi validada pelo GRD. Peça ao planejamento para reabrir antes de alterar.');
+    throw new ErroNegocio(409, 'A distribuição desta agência já foi validada. Peça ao planejamento para reabrir antes de alterar.');
   }
   if (status === 'ENVIADA' && usuario && !pode(usuario, 'mesa.validar')) {
     throw new ErroNegocio(409, 'A distribuição foi enviada para validação do GRD. Aguarde a validação ou a devolução para alterar.');
   }
   if (calendario?.modo === 'FECHADO' && !admin) throw new ErroNegocio(409, textoSituacao(calendario));
   return { calendario, mesMinimo: ajuste && !admin ? calendario.mes_minimo : 1, reabrir: status === 'VALIDADA' };
+}
+
+// Ciclo pausado (v2.4): enviar, validar, devolver e reabrir param para quem não é administrador. `usuario`: o objeto da
+// sessão (com perfil).
+export async function exigirCicloSemPausa(db, ano, usuario) {
+  if (usuario?.perfil === 'ADMINISTRADOR') return;
+  const calendario = await situacaoDoCiclo(db, ano);
+  if (calendario.modo === 'PAUSADO') throw new ErroNegocio(409, textoSituacao(calendario));
 }
 
 // Motivo gravado na versão da distribuição alterada numa janela de ajuste (uma versão por par e janela).
@@ -84,18 +96,18 @@ async function registrarAjusteDaJanela(db, dist, edicao, usuario) {
     await db.run('UPDATE distribuicoes SET versao = versao + 1 WHERE id = ?', dist.id);
   }
   if (edicao.reabrir && (await fluxoDaFilial(db, dist.ano_ciclo, dist.filial_id)).status === 'VALIDADA') {
-    await gravarFluxo(db, dist.ano_ciclo, dist.filial_id, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null },
-      'REABRIR', usuario?.login ?? null, `${motivoDaJanela(janela, dist.ano_ciclo)}: distribuição alterada; precisa de nova validação do GRD.`);
+    await gravarFluxo(db, dist.ano_ciclo, dist.filial_id, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null, validado_pela: null },
+      'REABRIR', usuario?.login ?? null, `${motivoDaJanela(janela, dist.ano_ciclo)}: distribuição alterada; precisa ser validada de novo.`);
   }
 }
 
 async function gravarFluxo(db, ano, filialId, campos, evento, usuario, observacao = null) {
   const atual = await fluxoDaFilial(db, ano, filialId);
   const novo = { ...atual, ...campos, atualizado_em: agora() };
-  await db.run(`INSERT INTO fluxo_filial (ano_ciclo, filial_id, status, enviado_em, enviado_por, validado_em, validado_por, atualizado_em)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?) ${db.sql.aoConflitar(['ano_ciclo', 'filial_id'],
-    ['status', 'enviado_em', 'enviado_por', 'validado_em', 'validado_por', 'atualizado_em'])}`,
-  ano, filialId, novo.status, novo.enviado_em, novo.enviado_por, novo.validado_em, novo.validado_por, novo.atualizado_em);
+  await db.run(`INSERT INTO fluxo_filial (ano_ciclo, filial_id, status, enviado_em, enviado_por, validado_em, validado_por, validado_pela, atualizado_em)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ${db.sql.aoConflitar(['ano_ciclo', 'filial_id'],
+    ['status', 'enviado_em', 'enviado_por', 'validado_em', 'validado_por', 'validado_pela', 'atualizado_em'])}`,
+  ano, filialId, novo.status, novo.enviado_em, novo.enviado_por, novo.validado_em, novo.validado_por, novo.validado_pela ?? null, novo.atualizado_em);
   await db.run('INSERT INTO fluxo_eventos (ano_ciclo, filial_id, evento, em, por, observacao) VALUES (?, ?, ?, ?, ?, ?)',
     ano, filialId, evento, novo.atualizado_em, usuario, observacao);
 }
@@ -383,7 +395,7 @@ export async function repactuarDistribuicao(db, ano, filialId, segmentoId, produ
     await refazerDesde(db, ciclo, dist, m, { usuario, motivo: texto });
     if ((await fluxoDaFilial(db, ano, filialId)).status !== 'RASCUNHO') {
       const par = await db.get(`SELECT s.nome AS segmento, p.nome AS produto FROM segmentos s, produtos p WHERE s.id = ? AND p.id = ?`, segmentoId, produtoId);
-      await gravarFluxo(db, ano, filialId, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null },
+      await gravarFluxo(db, ano, filialId, { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null, validado_pela: null },
         'REABRIR', usuario, `Repactuação de ${par.segmento} · ${par.produto} a partir de ${MESES[m - 1]}: ${texto}`.slice(0, 1000));
     }
   });
@@ -626,12 +638,16 @@ export async function resumoFilial(db, ano, filialId) {
     }
   }
   const semPendencias = pendencias.length === 0;
+  const validacaoGrdObrigatoria = Number(ciclo.validacao_grd_obrigatoria ?? 0) === 1;
   return {
     ano, filial, grd, ciclo, fluxo, pares, pendencias,
     calendario: await situacaoDoCiclo(db, ano),
     eventos: await eventosDaFilial(db, ano, filialId),
+    validacao_grd_obrigatoria: validacaoGrdObrigatoria,
     pode_enviar: fluxo.status === 'RASCUNHO' && semPendencias && Boolean(grd),
     pode_validar: fluxo.status !== 'VALIDADA' && semPendencias,
+    // v2.4: validação na própria agência, sem o GRD (só no rascunho e se o ciclo não exige o GRD; não precisa de GRD).
+    pode_validar_agencia: fluxo.status === 'RASCUNHO' && semPendencias && !validacaoGrdObrigatoria,
   };
 }
 
@@ -655,8 +671,22 @@ export async function validarFilial(db, ano, filialId, usuario = null) {
   if (resumo.fluxo.status === 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência já está validada neste ciclo.');
   exigirSemPendencias(resumo, 'validada');
   const direto = resumo.fluxo.status === 'RASCUNHO';
-  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'VALIDADA', validado_em: agora(), validado_por: usuario }, 'VALIDAR', usuario,
+  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'VALIDADA', validado_em: agora(), validado_por: usuario, validado_pela: 'GRD' }, 'VALIDAR', usuario,
     direto ? 'Validada sem envio da agência (rascunho).' : null));
+  return resumoFilial(db, ano, filialId);
+}
+
+// Agência: valida a própria distribuição sem enviar ao GRD (v2.4). Só no rascunho e se o ciclo não exige o GRD.
+export async function validarNaAgencia(db, ano, filialId, usuario = null) {
+  const resumo = await resumoFilial(db, ano, filialId);
+  if (resumo.validacao_grd_obrigatoria) {
+    throw new ErroNegocio(409, `No ciclo ${ano} a validação do GRD é obrigatória: envie a distribuição para o GRD.`);
+  }
+  if (resumo.fluxo.status === 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência já está validada neste ciclo.');
+  if (resumo.fluxo.status === 'ENVIADA') throw new ErroNegocio(409, 'A distribuição foi enviada para o GRD: aguarde a validação ou a devolução.');
+  exigirSemPendencias(resumo, 'validada');
+  await transacao(db, () => gravarFluxo(db, ano, filialId, { status: 'VALIDADA', validado_em: agora(), validado_por: usuario, validado_pela: 'AGENCIA' },
+    'VALIDAR', usuario, 'Validada pela agência, sem validação do GRD.'));
   return resumoFilial(db, ano, filialId);
 }
 
@@ -671,7 +701,7 @@ export async function devolverFilial(db, ano, filialId, usuario = null, motivo =
 export async function reabrirFilial(db, ano, filialId, usuario = null, motivo = '') {
   if ((await fluxoDaFilial(db, ano, filialId)).status !== 'VALIDADA') throw new ErroNegocio(409, 'A distribuição desta agência não está validada neste ciclo.');
   await transacao(db, () => gravarFluxo(db, ano, filialId,
-    { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null }, 'REABRIR', usuario,
+    { status: 'RASCUNHO', enviado_em: null, enviado_por: null, validado_em: null, validado_por: null, validado_pela: null }, 'REABRIR', usuario,
     String(motivo ?? '').trim().slice(0, 1000) || null));
   return resumoFilial(db, ano, filialId);
 }

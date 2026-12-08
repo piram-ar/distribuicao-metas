@@ -203,6 +203,9 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     DROP TABLE ciclo_janelas;
     ALTER TABLE ciclos DROP COLUMN distribuicao_inicio;
     ALTER TABLE ciclos DROP COLUMN distribuicao_fim;
+    DROP TABLE ciclo_pausas;
+    ALTER TABLE ciclos DROP COLUMN validacao_grd_obrigatoria;
+    ALTER TABLE fluxo_filial DROP COLUMN validado_pela;
     CREATE TABLE versoes_antes AS SELECT * FROM distribuicao_versoes;
     DROP TABLE distribuicao_versoes;
     CREATE TABLE distribuicao_versoes (
@@ -228,7 +231,13 @@ test('migração da v1.9: posições descartadas, carteira sem as colunas e prod
     console.warn = avisoOriginal;
   }
   try {
-    assert.equal((await db.get('PRAGMA user_version')).user_version, 10);
+    assert.equal((await db.get('PRAGMA user_version')).user_version, 11);
+    // v2.4: pausas do ciclo, validação do GRD opcional (padrão: não) e as validações anteriores marcadas como do GRD.
+    assert.ok(await db.get("SELECT 1 AS x FROM sqlite_master WHERE name = 'ciclo_pausas'"));
+    assert.equal((await db.get('SELECT MAX(validacao_grd_obrigatoria) AS v FROM ciclos')).v, 0);
+    const validadas = await db.all("SELECT validado_pela FROM fluxo_filial WHERE status = 'VALIDADA'");
+    assert.ok(validadas.length > 0);
+    assert.ok(validadas.every((v) => v.validado_pela === 'GRD'));
     assert.equal((await db.get('SELECT COUNT(*) AS n FROM posicao_carteira')).n, 0);
     // v2.3: calendário do ciclo e versão de distribuição a partir de janeiro (tabela recriada, versões preservadas).
     assert.ok(await db.get("SELECT 1 AS x FROM pragma_table_info('ciclos') WHERE name = 'distribuicao_inicio'"));

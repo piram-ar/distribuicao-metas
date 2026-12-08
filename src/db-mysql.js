@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   HISTORICO_INICIAL_V16, INICIO_DESCONHECIDO, CONSULTA_PRODUTOS_REFERENCIA, planoProdutosReferencia, avisoConflitoReferencia,
-  SEGMENTOS_DAS_AGENCIAS_V21, ALCADA_DOS_PRODUTOS_V22,
+  SEGMENTOS_DAS_AGENCIAS_V21, ALCADA_DOS_PRODUTOS_V22, ORIGEM_VALIDACAO_V24,
 } from './db-sqlite.js';
 import { CODIGOS_REFERENCIA } from '../shared/produtos-referencia.js';
 import { PAPEIS } from './entidades.js';
@@ -17,8 +17,9 @@ import { PAPEIS } from './entidades.js';
 // 6 = v2.0.0 (posição da carteira por produto, produto extra, peso associados × saldo; carteira sem associados e
 // potencial); 7 = v2.1.0 (segmentos atendidos pela agência e segmento administrativo, no lugar da agência segmentada);
 // 8 = v2.2.0 (trava de alçada por produto, no lugar do percentual único do ciclo); 9 = v2.3.0 (calendário do ciclo:
-// janela de distribuição e janelas mensais de ajuste; versão de distribuição a partir de janeiro).
-export const VERSAO_ESQUEMA_MYSQL = 9;
+// janela de distribuição e janelas mensais de ajuste; versão de distribuição a partir de janeiro); 10 = v2.4.0 (pausa
+// do ciclo, validação do GRD opcional por ciclo e origem da validação da agência).
+export const VERSAO_ESQUEMA_MYSQL = 10;
 const VERSAO_MINIMA = [8, 0, 16]; // CHECK constraints passam a valer no 8.0.16
 
 // Modo SQL da sessão: estrito e com || como concatenação (como no SQLite).
@@ -48,6 +49,12 @@ const COLUNAS_V20 = [
 ];
 // Janela de distribuição do ciclo (v2.3): no CREATE e no passo 9 de prepararEsquema.
 const CALENDARIO_V23 = ['distribuicao_inicio VARCHAR(10)', 'distribuicao_fim VARCHAR(10)'];
+// v2.4: validação do GRD opcional por ciclo e origem da validação da agência.
+const VALIDACAO_V24 = [
+  ['ciclos', 'validacao_grd_obrigatoria INT NOT NULL DEFAULT 0 CHECK (validacao_grd_obrigatoria IN (0, 1))'],
+  ['fluxo_filial', "validado_pela VARCHAR(7) CHECK (validado_pela IN ('AGENCIA', 'GRD'))"],
+];
+const colunasV24 = (tabela) => VALIDACAO_V24.filter(([t]) => t === tabela).map(([, d]) => `${d},`).join(' ');
 const colunasV20 = (tabela) => COLUNAS_V20.filter(([t]) => t === tabela).map(([, d]) => `${d},`).join('\n  ');
 
 const vinculo = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -234,6 +241,7 @@ export const ESQUEMA_MYSQL = [
   meses_historico INT NOT NULL DEFAULT 24 CHECK (meses_historico BETWEEN 12 AND 24),
   ${colunasV20('ciclos')}
   ${CALENDARIO_V23.map((d) => `${d},`).join(' ')}
+  ${colunasV24('ciclos')}
   atualizado_em VARCHAR(30),
   CHECK (peso_historico_bp + peso_tamanho_carteira_bp = 10000),
   UNIQUE KEY ano (ano)
@@ -250,6 +258,20 @@ export const ESQUEMA_MYSQL = [
   atualizado_por VARCHAR(254),
   UNIQUE KEY ano_ciclo__mes (ano_ciclo, mes),
   CHECK (fim >= inicio),
+  FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano) ON DELETE CASCADE
+) ${TABELA}`],
+  // Pausas do ciclo para manutenção (v2.4); uma só aberta (fim nulo) por ciclo.
+  ['ciclo_pausas', `CREATE TABLE IF NOT EXISTS ciclo_pausas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  ano_ciclo INT NOT NULL,
+  inicio VARCHAR(30) NOT NULL,
+  fim VARCHAR(30),
+  motivo VARCHAR(500) NOT NULL,
+  pausado_por VARCHAR(254),
+  retomado_por VARCHAR(254),
+  aberta_ano INT GENERATED ALWAYS AS (CASE WHEN fim IS NULL THEN ano_ciclo END) STORED,
+  UNIQUE KEY ux_pausa_aberta (aberta_ano),
+  CHECK (fim IS NULL OR fim >= inicio),
   FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano) ON DELETE CASCADE
 ) ${TABELA}`],
   ['metas_matriz', `CREATE TABLE IF NOT EXISTS metas_matriz (
@@ -361,6 +383,7 @@ export const ESQUEMA_MYSQL = [
   enviado_por VARCHAR(254),
   validado_em VARCHAR(30),
   validado_por VARCHAR(254),
+  ${colunasV24('fluxo_filial')}
   atualizado_em VARCHAR(30) NOT NULL,
   PRIMARY KEY (ano_ciclo, filial_id),
   FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano),
@@ -696,6 +719,15 @@ async function prepararEsquema(pool, log) {
           await con.query(`ALTER TABLE distribuicao_versoes DROP CHECK \`${nome}\``);
           await con.query('ALTER TABLE distribuicao_versoes ADD CHECK (mes_inicio BETWEEN 1 AND 12)');
         }
+        // Versão 10 (v2.4): pausa do ciclo (tabela ciclo_pausas criada acima), validação do GRD opcional por ciclo e
+        // origem da validação; as validações anteriores foram do GRD.
+        for (const [tabela, definicao] of VALIDACAO_V24) {
+          const nome = definicao.split(' ')[0];
+          if (!(await existe(con, 'columns', `table_name = '${tabela}' AND column_name = '${nome}'`))) {
+            await con.query(`ALTER TABLE ${tabela} ADD COLUMN ${definicao}`);
+          }
+        }
+        if (registro && registro.versao < 10) await con.query(ORIGEM_VALIDACAO_V24);
         await con.query(`INSERT INTO metas_esquema (id, versao, aplicacao, atualizado_em) VALUES (1, ?, ?, ?)
           ON DUPLICATE KEY UPDATE versao = VALUES(versao), aplicacao = VALUES(aplicacao), atualizado_em = VALUES(atualizado_em)`,
         [VERSAO_ESQUEMA_MYSQL, process.env.npm_package_version ?? null, new Date().toISOString()]);

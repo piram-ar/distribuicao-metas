@@ -15,8 +15,9 @@ import { CODIGOS_REFERENCIA, PRODUTOS_REFERENCIA } from '../shared/produtos-refe
 // por produto, produto extra, peso associados × saldo; carteira sem associados e potencial); 8 = v2.1.0 (segmentos
 // atendidos pela agência e segmento administrativo, no lugar da agência segmentada); 9 = v2.2.0 (trava de alçada por
 // produto, no lugar do percentual único do ciclo); 10 = v2.3.0 (calendário do ciclo: janela de distribuição e janelas
-// mensais de ajuste; versão de distribuição a partir de janeiro).
-export const VERSAO_ESQUEMA = 10;
+// mensais de ajuste; versão de distribuição a partir de janeiro); 11 = v2.4.0 (pausa do ciclo, validação do GRD opcional
+// por ciclo e origem da validação da agência).
+export const VERSAO_ESQUEMA = 11;
 
 // Histórico com vigência (início inclusivo, fim exclusivo); o índice único parcial garante um só vigente.
 const historico = (tabela, dono, donoRef, alvo, alvoRef) => `CREATE TABLE IF NOT EXISTS ${tabela} (
@@ -272,6 +273,20 @@ CREATE TABLE IF NOT EXISTS ciclo_janelas (
   CHECK (fim >= inicio)
 );
 
+-- Pausas do ciclo para manutenção (v2.4): a pausa aberta (fim nulo) trava a Mesa e o fluxo para quem não é
+-- administrador, sem mexer nas datas das janelas. Uma só aberta por ciclo. inicio/fim são instantes ISO.
+CREATE TABLE IF NOT EXISTS ciclo_pausas (
+  id            INTEGER PRIMARY KEY,
+  ano_ciclo     INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE CASCADE,
+  inicio        TEXT NOT NULL,
+  fim           TEXT,
+  motivo        TEXT NOT NULL,
+  pausado_por   TEXT,
+  retomado_por  TEXT,
+  CHECK (fim IS NULL OR fim >= inicio)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ciclo_pausas_aberta ON ciclo_pausas(ano_ciclo) WHERE fim IS NULL;
+
 CREATE TABLE IF NOT EXISTS metas_matriz (
   id               INTEGER PRIMARY KEY,
   ano_ciclo        INTEGER NOT NULL REFERENCES ciclos(ano) ON DELETE RESTRICT,
@@ -477,6 +492,8 @@ const COLUNAS_NOVAS = [
   ['produtos', 'percentual_alcada_bp', 'INTEGER NOT NULL DEFAULT 1500 CHECK (percentual_alcada_bp BETWEEN 0 AND 10000)'],
   ['ciclos', 'distribuicao_inicio', 'TEXT'],
   ['ciclos', 'distribuicao_fim', 'TEXT'],
+  ['ciclos', 'validacao_grd_obrigatoria', 'INTEGER NOT NULL DEFAULT 0 CHECK (validacao_grd_obrigatoria IN (0, 1))'],
+  ['fluxo_filial', 'validado_pela', "TEXT CHECK (validado_pela IN ('AGENCIA', 'GRD'))"],
   ['ciclos', 'peso_associados_bp', 'INTEGER NOT NULL DEFAULT 5000 CHECK (peso_associados_bp BETWEEN 0 AND 10000)'],
   ['distribuicao_itens', 'share_saldo', 'REAL'],
   ['distribuicao_itens', 'share_associados', 'REAL'],
@@ -840,6 +857,10 @@ function migrarParaV10(con) {
   }
 }
 
+// v2.4: a agência pode validar a própria distribuição (validado_pela = AGENCIA). As validações anteriores foram todas do
+// GRD (ou do administrador no papel dele). Mesmo SQL no MySQL (src/db-mysql.js).
+export const ORIGEM_VALIDACAO_V24 = "UPDATE fluxo_filial SET validado_pela = 'GRD' WHERE status = 'VALIDADA' AND validado_pela IS NULL";
+
 export function abrirSqlite(arquivo) {
   if (arquivo !== ':memory:') fs.mkdirSync(path.dirname(arquivo), { recursive: true });
   const con = new DatabaseSync(arquivo);
@@ -868,6 +889,7 @@ export function abrirSqlite(arquivo) {
   if (con.prepare('PRAGMA user_version').get().user_version < 8) migrarParaV8(con, bancoExistente);
   if (con.prepare('PRAGMA user_version').get().user_version < 9) migrarParaV9(con, bancoExistente);
   if (con.prepare('PRAGMA user_version').get().user_version < 10) migrarParaV10(con);
+  if (con.prepare('PRAGMA user_version').get().user_version < 11) con.exec(ORIGEM_VALIDACAO_V24);
   con.exec(`PRAGMA user_version = ${VERSAO_ESQUEMA}`);
   return new BancoSqlite(con, arquivo);
 }

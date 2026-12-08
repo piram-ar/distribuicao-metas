@@ -1,8 +1,8 @@
 # Distribuição e Desdobramento de Metas
 
 Aplicação web para a Matriz definir metas anuais por Agência × Segmento × Produto (Top-Down) e para cada
-agência distribuí-las mês a mês entre os **grupos de carteira** (Bottom-Up), com validação do Gerente Regional
-de Desenvolvimento (GRD), apoiada por um motor de sugestão baseado em histórico e tamanho.
+agência distribuí-las mês a mês entre os **grupos de carteira** (Bottom-Up), com validação na própria agência ou pelo
+Gerente Regional de Desenvolvimento (GRD), apoiada por um motor de sugestão baseado em histórico e tamanho.
 
 Hierarquia: **cooperativa → agências → segmentos atendidos → grupos de carteira → carteiras → associados → produtos**.
 A agência declara os **segmentos que atende** (no cadastro dela); cada um precisa de ao menos um grupo de carteira ativo
@@ -156,11 +156,22 @@ A "Memória de cálculo" na Mesa mostra $H_g$, as participações em saldo e em 
   agência e o GRD; o **administrador** continua editando. O **planejador master** e o administrador prorrogam ou
   antecipam o fechamento de uma janela (a abertura de uma janela que já começou não muda, e só janela futura sai do
   calendário). Ajustar, na janela, uma agência **já validada** guarda a versão anterior e devolve a agência ao rascunho,
-  para enviar e validar de novo. **Enviar e validar valem a qualquer momento**, inclusive depois do fechamento. Ciclo
-  sem calendário funciona como antes (edição livre). A Mesa e o Painel mostram a janela aberta ou a próxima.
+  para validar de novo. **Enviar e validar valem a qualquer momento**, inclusive depois do fechamento (salvo com o ciclo
+  pausado). Ciclo sem calendário funciona como antes (edição livre). A Mesa e o Painel mostram a janela aberta ou a
+  próxima.
+- **Pausa do ciclo (v2.4):** em **Parâmetros do ciclo → Calendário**, o botão **Pausar ciclo** (com motivo obrigatório)
+  para o ciclo para manutenção (ajuste de metas, carteiras, responsáveis) sem mudar as datas: até **Retomar ciclo**, a
+  Mesa fica só para consulta e enviar, validar, devolver e reabrir param para todos, menos o administrador. A Mesa e o
+  Painel mostram o motivo. As janelas continuam correndo: ao retomar, prorrogue o fechamento se precisar. Pausam e
+  retomam o administrador e o planejador master; o histórico das pausas fica na tela e na base "Pausas do ciclo".
 - **Fluxo da agência no ciclo:** *Rascunho* (agência distribui; o GRD também pode ajustar) → *Enviada* (só o GRD
   ajusta, valida ou devolve com motivo) → *Validada* (bloqueia edição, regeração e reimportação de metas até o
   planejamento reabrir). O GRD pode validar direto um rascunho — inclusive a sugestão do modelo sem ajustes.
+- **Validação do GRD opcional (v2.4):** por padrão, a agência escolhe entre **Enviar para validação do GRD** e
+  **Validar na agência** (no rascunho, sem pendências; não precisa de GRD vinculado). A Mesa e o Painel mostram
+  "Validada na agência", e a etapa do GRD aparece como dispensada. Para exigir o GRD num ciclo, marque **Exigir a
+  validação do GRD neste ciclo** em Parâmetros; a opção não desfaz as agências já validadas. Reabrir continua com o
+  planejamento.
 - **Repactuação no meio do ciclo** (planejamento: administrador e planejador master): quando entra um grupo
   novo, carteiras mudam de grupo ou a meta é revista, o botão **Repactuar a partir de…** na Mesa refaz o par
   Segmento × Produto a partir do mês escolhido. Os meses anteriores ficam como pactuados (não podem mais ser
@@ -278,7 +289,7 @@ qualquer modo, o perfil e o escopo de cada pessoa são definidos na tela **Usuá
 | Administrador | Tudo, inclusive usuários e auditoria |
 | Planejador master | Parâmetros, metas da Matriz, cadastros, cargas e exportação; acompanha todas as agências (Mesa somente leitura) e reabre agências validadas |
 | GRD | Nas agências sob a sua gestão: ajusta a distribuição (no rascunho ou enviada), valida ou devolve |
-| Planejador agência | Distribui as metas das agências vinculadas a ele e envia para a validação do GRD; não vê as demais |
+| Planejador agência | Distribui as metas das agências vinculadas a ele e envia para a validação do GRD ou, se o ciclo não exige o GRD, valida na própria agência; não vê as demais |
 
 As permissões são verificadas pelo servidor em cada rota (`src/acesso.js`) e a etapa do fluxo restringe a
 edição (`src/mesa.js`). Login, tentativas negadas, bloqueios, trocas de senha e toda alteração ficam na auditoria. Em desenvolvimento, o

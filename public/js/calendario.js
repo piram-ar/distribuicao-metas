@@ -1,13 +1,14 @@
 // Calendário do ciclo em Parâmetros (v2.3): janela de distribuição e janelas mensais de ajuste. As regras (situação,
 // gerador pela regra) ficam em shared/calendario.js; o servidor confere a edição (src/calendario.js): janela que já
-// terminou só é prorrogada, janela em curso não muda a abertura, só janela futura é excluída.
+// terminou só é prorrogada, janela em curso não muda a abertura, só janela futura é excluída. v2.4: pausar/retomar o
+// ciclo (sem mexer nas datas) e a opção "exigir a validação do GRD".
 import { get, post, put, del } from './api.js';
-import { esc, modal, confirmar, toast, erroToast } from './ui.js';
+import { esc, modal, confirmar, toast, erroToast, formatarDataHora } from './ui.js';
 import {
   MESES_CALENDARIO, mesPorExtenso, dataBr, textoSituacao, janelaPelaRegra,
 } from '../shared/calendario.js';
 
-const classeSituacao = { LIVRE: '', DISTRIBUICAO: 'aviso-ok', AJUSTE: 'aviso-ok', FECHADO: 'aviso-alerta' };
+const classeSituacao = { LIVRE: '', DISTRIBUICAO: 'aviso-ok', AJUSTE: 'aviso-ok', FECHADO: 'aviso-alerta', PAUSADO: 'aviso-alerta' };
 
 // Selo de cada janela em relação a hoje.
 function seloJanela(j, hoje) {
@@ -28,12 +29,35 @@ export async function telaCalendario(el, { ano, podeEditar }) {
     const { hoje, distribuicao: d } = cal;
     const iniciada = d.inicio && d.inicio <= hoje;
     const ro = podeEditar ? '' : 'disabled';
+    const { pausa } = cal;
     el.innerHTML = `
       <h2>Calendário do ciclo ${ano}</h2>
       <p class="sub">Fora das janelas a Mesa fica só para consulta (o administrador continua editando). Na janela de ajuste de um mês,
-        só esse mês e os seguintes podem mudar; agência já validada que for ajustada volta para nova validação do GRD.
-        Enviar e validar valem a qualquer momento. Feriados não são considerados: escolha as datas de cada janela.</p>
+        só esse mês e os seguintes podem mudar; agência já validada que for ajustada volta para o rascunho e precisa ser validada de novo.
+        Enviar e validar valem a qualquer momento, salvo com o ciclo pausado. Feriados não são considerados: escolha as datas de cada janela.</p>
       <div class="aviso ${classeSituacao[cal.situacao.modo]}" role="status"><strong>Hoje (${esc(dataBr(hoje))}):</strong> ${esc(textoSituacao(cal.situacao))}</div>
+
+      <div class="calendario-pausa">
+        <div>
+          <h3>Pausa para manutenção</h3>
+          <p class="sub">${pausa
+    ? `Pausado em ${esc(formatarDataHora(pausa.inicio))}${pausa.pausado_por ? ` por ${esc(pausa.pausado_por)}` : ''}. Motivo: ${esc(pausa.motivo)}`
+    : 'Pause o ciclo para ajustar metas, carteiras ou responsáveis sem mudar as datas: a Mesa fica só para consulta e enviar, validar, devolver e reabrir param até a retomada. O administrador continua editando. As janelas seguem correndo: ao retomar, prorrogue o fechamento se precisar.'}</p>
+        </div>
+        ${podeEditar ? `<button type="button" class="btn ${pausa ? 'btn-primario' : ''}" id="${pausa ? 'cal-retomar' : 'cal-pausar'}">${pausa ? 'Retomar ciclo' : 'Pausar ciclo'}</button>` : ''}
+      </div>
+      ${cal.pausas.length ? `<details class="calendario-pausas"><summary>Histórico de pausas (${cal.pausas.length})</summary>
+        <div class="tabela-wrap"><table class="tabela compacta">
+          <thead><tr><th>Pausado em</th><th>Por</th><th>Retomado em</th><th>Por</th><th>Motivo</th></tr></thead>
+          <tbody>${cal.pausas.map((x) => `<tr><td>${esc(formatarDataHora(x.inicio))}</td><td>${esc(x.pausado_por ?? '')}</td>
+            <td>${x.fim ? esc(formatarDataHora(x.fim)) : '<span class="selo selo-enviada">Em pausa</span>'}</td><td>${esc(x.retomado_por ?? '')}</td>
+            <td>${esc(x.motivo)}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+
+      <div class="calendario-validacao">
+        <h3>Validação do GRD</h3>
+        <label class="check"><input type="checkbox" id="cal-validacao-grd" ${cal.validacao_grd_obrigatoria ? 'checked' : ''} ${ro}> Exigir a validação do GRD neste ciclo</label>
+        <small class="ajuda">Desmarcado, a agência escolhe entre enviar ao GRD e validar na própria agência. Mudar a opção não altera as agências já validadas.</small>
+      </div>
 
       <form class="calendario-distribuicao" id="cal-dist" novalidate>
         <h3>Distribuição do ciclo</h3>
@@ -174,10 +198,70 @@ export async function telaCalendario(el, { ano, podeEditar }) {
       toast('Janela de distribuição salva.', 'sucesso');
     } catch (err) { erroToast(err); }
   });
+  // Pausa do ciclo (v2.4): motivo obrigatório, visto pelas agências e GRDs na Mesa e no Painel.
+  function abrirPausa() {
+    modal({
+      titulo: `Pausar o ciclo ${ano}`,
+      largura: 520,
+      montar(corpo, fechar) {
+        corpo.innerHTML = `<form class="form-modal" novalidate>
+          <p>Até a retomada, a Mesa fica só para consulta e enviar, validar, devolver e reabrir param (o administrador continua).
+            As datas das janelas não mudam.</p>
+          <label class="campo">Motivo (as agências e os GRDs verão esta mensagem) *<textarea name="motivo" rows="3" maxlength="500" placeholder="Ex.: revisão das metas da Matriz e troca de carteiras"></textarea></label>
+          <p class="erro-form" hidden></p>
+          <div class="modal-acoes"><button type="button" class="btn" data-cancelar>Cancelar</button><button class="btn btn-primario">Pausar ciclo</button></div>
+        </form>`;
+        const f = corpo.querySelector('form');
+        f.querySelector('[data-cancelar]').addEventListener('click', fechar);
+        f.elements.motivo.focus();
+        f.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const p = f.querySelector('.erro-form');
+          const motivo = f.elements.motivo.value.trim();
+          if (!motivo) {
+            p.hidden = false;
+            p.textContent = 'Informe o motivo.';
+            return;
+          }
+          try {
+            cal = await post(`/api/ciclos/${ano}/pausar`, { motivo });
+            fechar();
+            desenhar();
+            toast('Ciclo pausado.', 'sucesso');
+          } catch (err) {
+            p.hidden = false;
+            p.textContent = err.message;
+          }
+        });
+      },
+    });
+  }
+
+  el.addEventListener('change', async (e) => {
+    if (e.target.id !== 'cal-validacao-grd') return;
+    const obrigatoria = e.target.checked;
+    try {
+      cal = await put(`/api/ciclos/${ano}/validacao`, { obrigatoria });
+      desenhar();
+      toast(obrigatoria ? 'A validação do GRD passou a ser obrigatória neste ciclo.' : 'A agência pode validar a própria distribuição neste ciclo.', 'sucesso');
+    } catch (err) {
+      e.target.checked = !obrigatoria;
+      erroToast(err);
+    }
+  });
   el.addEventListener('click', async (e) => {
     const alvo = e.target.closest('button');
     if (!alvo) return;
-    if (alvo.id === 'cal-nova') abrirJanela();
+    if (alvo.id === 'cal-pausar') abrirPausa();
+    else if (alvo.id === 'cal-retomar') {
+      const fim = cal.situacao.atual ? ` A ${cal.situacao.atual.tipo === 'DISTRIBUICAO' ? 'distribuição do ciclo' : `janela de ajuste de ${mesPorExtenso(cal.situacao.atual.mes)}`} fecha em ${dataBr(cal.situacao.atual.fim)}.` : '';
+      if (!(await confirmar(`A Mesa e o fluxo voltam a seguir o calendário do ciclo.${fim}`, { titulo: 'Retomar o ciclo', ok: 'Retomar' }))) return;
+      try {
+        cal = await post(`/api/ciclos/${ano}/retomar`, {});
+        desenhar();
+        toast('Ciclo retomado.', 'sucesso');
+      } catch (err) { erroToast(err); }
+    } else if (alvo.id === 'cal-nova') abrirJanela();
     else if (alvo.id === 'cal-gerar') abrirGerador();
     else if (alvo.id === 'cal-dist-remover') {
       if (!(await confirmar('A janela de distribuição será removida do calendário.', { titulo: 'Remover janela', ok: 'Remover', perigo: true }))) return;

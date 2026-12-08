@@ -3,6 +3,40 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.4.0 — 08/12/2026 · Pausa do ciclo, validação do GRD opcional e Mesa sem o realizado de 12 meses
+
+Pedido:
+- Um botão **Pausar/Retomar ciclo** para parar a distribuição ou a janela de ajuste durante manutenções (metas,
+  carteiras, gerentes), sem mexer nas datas; administradores e planejadores ajustam as datas e as pausas.
+- A validação pelo GRD é opcional: a agência pode enviar ao GRD ou validar a distribuição na própria agência.
+- Tirar da Mesa a coluna dos 12 meses ("Realizado 12m"), que é do motor e não ajuda na distribuição.
+
+Proposta apresentada e aprovada com as sugestões (08/12/2026):
+- Na pausa, **enviar, validar, devolver e reabrir também param**; **só o administrador** edita e movimenta o fluxo.
+- A pausa **não prorroga as janelas sozinha**: ao retomar, o planejamento prorroga o fechamento se quiser.
+- Pausam e retomam o **administrador e o planejador master** (`parametros.editar`, a mesma permissão das datas). As
+  regras das datas da v2.3 continuam (a abertura de uma janela que já começou não muda; o fechamento não vai ao passado).
+- Validação do GRD **opcional por ciclo**: "Exigir a validação do GRD neste ciclo" em Parâmetros, desligada por padrão.
+- Permissão nova `mesa.validar_agencia` (planejador agência e administrador), só no rascunho e na própria agência; a
+  `mesa.validar` não foi dada à agência porque ela também libera editar uma distribuição enviada.
+- Reabrir uma agência validada continua com o planejamento, também quando a própria agência validou.
+- A coluna sai só da tela: o valor continua calculado, gravado (`distribuicao_itens.realizado_12m`) e exportado.
+
+Entregue:
+- **Parâmetros → Calendário:** bloco "Pausa para manutenção" (Pausar com motivo, Retomar, histórico das pausas) e
+  "Validação do GRD" (caixa por ciclo).
+- **Mesa:** faixa de ciclo pausado com o motivo; grade e botões do fluxo desabilitados (menos para o administrador);
+  botão **Validar na agência** ao lado de "Enviar para validação do GRD"; selo "Validada na agência" e etapa "Validação
+  do GRD (opcional/dispensada)"; sem a coluna "Realizado 12m".
+- **Painel:** indicador "Ciclo pausado" com o motivo; selo "Validada na agência".
+- **Exportar para Power BI:** coluna `validado_pela` (AGENCIA ou GRD) em "Metas mensais por grupo" e base nova "Pausas do
+  ciclo".
+- Banco: tabela `ciclo_pausas` (uma pausa aberta por ciclo), `ciclos.validacao_grd_obrigatoria` e
+  `fluxo_filial.validado_pela`; SQLite esquema 11, MySQL esquema 10. A migração marca as validações anteriores como do GRD.
+- O MySQL não foi testado nesta versão (sem servidor na máquina): rodar `npm run test:mysql` antes de publicar.
+- A Mesa e Parâmetros foram vistos a 1920 px nos dois temas; 390 e 820 px ficaram sem conferir (a janela do navegador de
+  teste não redimensiona).
+
 ## v2.3.1 — 02/12/2026 · Meta da agência na Mesa
 
 Pedido: na Mesa de distribuição, abaixo dos cartões de segmento × produto, um totalizador da meta da agência (soma dos

@@ -8,6 +8,9 @@
 //  - DISTRIBUICAO: hoje está na janela de distribuição: todos os meses podem mudar.
 //  - AJUSTE: hoje está na janela de ajuste do mês M: só M e os meses seguintes podem mudar.
 //  - FECHADO: há calendário e hoje não está em nenhuma janela: só consulta (o administrador continua editando).
+//  - PAUSADO (v2.4): o planejamento pausou o ciclo para manutenção; vale mais que qualquer janela (também sem
+//    calendário) e as datas não mudam. Só consulta, e enviar/validar/devolver/reabrir param (o administrador continua).
+//    `janela` guarda o modo que valeria sem a pausa (atual e proxima continuam preenchidos).
 
 export const MESES_CALENDARIO = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const MESES_EXTENSO = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
@@ -15,6 +18,11 @@ const MESES_EXTENSO = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho
 export const mesPorExtenso = (mes) => MESES_EXTENSO[mes - 1];
 export const dataBr = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const dataCurta = (iso) => dataBr(iso).slice(0, 5);
+// Instante ISO (UTC) → DD/MM/AAAA no fuso local (do navegador ou do servidor).
+export function dataDoInstante(instante) {
+  const d = new Date(instante);
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
 
 // Data ISO válida (rejeita 2026-02-30).
 export function ehDataIso(valor) {
@@ -35,8 +43,14 @@ export function janelasDoCiclo(ciclo, ajustes = []) {
 }
 
 // `hoje`: AAAA-MM-DD. Devolve { modo, atual, proxima, mes_minimo, hoje }; mes_minimo = primeiro mês que pode mudar
-// (1 na distribuição e sem calendário; M no ajuste; null fechado).
-export function situacaoCalendario(ciclo, ajustes, hoje) {
+// (1 na distribuição e sem calendário; M no ajuste; null fechado ou pausado). `pausa`: a pausa aberta do ciclo, ou null.
+export function situacaoCalendario(ciclo, ajustes, hoje, pausa = null) {
+  const base = situacaoDasJanelas(ciclo, ajustes, hoje);
+  if (!pausa) return base;
+  return { ...base, modo: 'PAUSADO', janela: base.modo, mes_minimo: null, pausa };
+}
+
+function situacaoDasJanelas(ciclo, ajustes, hoje) {
   const todas = janelasDoCiclo(ciclo, ajustes);
   if (!todas.length) return { modo: 'LIVRE', atual: null, proxima: null, mes_minimo: 1, hoje };
   const abertas = todas.filter((j) => j.inicio <= hoje && hoje <= j.fim);
@@ -54,6 +68,11 @@ export function nomeJanela(j) {
 // Frase curta para a faixa da Mesa e o Painel.
 export function textoSituacao(s) {
   const proxima = s.proxima ? ` Próxima: ${nomeJanela(s.proxima).toLowerCase()}, de ${dataCurta(s.proxima.inicio)} a ${dataBr(s.proxima.fim)}.` : '';
+  if (s.modo === 'PAUSADO') {
+    const quem = s.pausa.pausado_por ? ` por ${s.pausa.pausado_por}` : '';
+    const janela = s.atual ? ` A ${nomeJanela(s.atual).toLowerCase()} continua correndo e fecha em ${dataBr(s.atual.fim)}.` : '';
+    return `Ciclo pausado para manutenção desde ${dataDoInstante(s.pausa.inicio)}${quem}: ${s.pausa.motivo}. A distribuição fica só para consulta até o planejamento retomar o ciclo.${janela}`;
+  }
   if (s.modo === 'LIVRE') return 'Ciclo sem calendário: a distribuição pode ser ajustada a qualquer momento.';
   if (s.modo === 'DISTRIBUICAO') return `Distribuição do ciclo aberta até ${dataBr(s.atual.fim)}: todos os meses podem ser ajustados.`;
   if (s.modo === 'AJUSTE') {

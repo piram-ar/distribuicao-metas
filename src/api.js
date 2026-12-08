@@ -221,6 +221,13 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     calendario.alterarJanela(db, inteiro(p.ano, 'ano'), inteiro(p.id, 'id'), corpo, { usuario: usuario.login }));
   rota('DELETE', '/api/ciclos/:ano/janelas/:id', 'parametros.editar', ({ p }) =>
     calendario.excluirJanela(db, inteiro(p.ano, 'ano'), inteiro(p.id, 'id')));
+  // v2.4: pausa do ciclo para manutenção e validação do GRD opcional.
+  rota('POST', '/api/ciclos/:ano/pausar', 'parametros.editar', ({ p, corpo, usuario }) =>
+    calendario.pausarCiclo(db, inteiro(p.ano, 'ano'), corpo, { usuario: usuario.login }));
+  rota('POST', '/api/ciclos/:ano/retomar', 'parametros.editar', ({ p, usuario }) =>
+    calendario.retomarCiclo(db, inteiro(p.ano, 'ano'), { usuario: usuario.login }));
+  rota('PUT', '/api/ciclos/:ano/validacao', 'parametros.editar', ({ p, corpo }) =>
+    calendario.definirValidacaoGrd(db, inteiro(p.ano, 'ano'), corpo));
 
   // ---- Metas da Matriz ----
   rota('GET', '/api/metas', 'metas.ver', async ({ q }) => {
@@ -291,14 +298,18 @@ export function criarApi(db, { permitirRecarregarExemplo = true, auth = null, ap
     acesso.exigirFilial(usuario, await filialDaDistribuicao(id));
     return mesa.salvarDistribuicao(db, id, corpo.itens, { usuario });
   });
-  // Fluxo: agência envia → GRD valida ou devolve → planejamento reabre se preciso.
-  const etapa = (acao) => ({ corpo, usuario }) => {
+  // Fluxo: agência envia → GRD valida ou devolve → planejamento reabre se preciso. Desde a v2.4 a agência pode validar
+  // a própria distribuição (se o ciclo não exige o GRD), e o ciclo pausado para o fluxo de quem não é administrador.
+  const etapa = (acao) => async ({ corpo, usuario }) => {
     const filialId = inteiro(corpo.filial_id, 'filial_id');
+    const ano = inteiro(corpo.ano, 'ano');
     acesso.exigirFilial(usuario, filialId);
-    return acao(db, inteiro(corpo.ano, 'ano'), filialId, usuario.login, corpo.motivo);
+    await mesa.exigirCicloSemPausa(db, ano, usuario);
+    return acao(db, ano, filialId, usuario.login, corpo.motivo);
   };
   rota('POST', '/api/mesa/enviar', 'mesa.enviar', etapa(mesa.enviarFilial));
   rota('POST', '/api/mesa/validar', 'mesa.validar', etapa(mesa.validarFilial));
+  rota('POST', '/api/mesa/validar-agencia', 'mesa.validar_agencia', etapa(mesa.validarNaAgencia));
   rota('POST', '/api/mesa/devolver', 'mesa.devolver', etapa(mesa.devolverFilial));
   rota('POST', '/api/mesa/reabrir', 'mesa.reabrir', etapa(mesa.reabrirFilial));
 

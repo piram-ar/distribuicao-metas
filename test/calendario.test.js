@@ -164,7 +164,7 @@ test('mesa: na janela de ajuste do mês M só M em diante muda; validada volta p
   const r = await mesa.resumoFilial(db, ANO, filial);
   assert.equal(r.fluxo.status, 'RASCUNHO');
   assert.equal(r.eventos[0].evento, 'REABRIR');
-  assert.match(r.eventos[0].observacao, /^Janela de ajuste de março\/\d{4} .*nova validação do GRD/);
+  assert.match(r.eventos[0].observacao, /^Janela de ajuste de março\/\d{4} .*precisa ser validada de novo/);
   const versoes = await db.all('SELECT versao, mes_inicio, motivo, anterior_json FROM distribuicao_versoes WHERE distribuicao_id = ?', dist.id);
   assert.equal(versoes.length, 1);
   assert.equal(versoes[0].mes_inicio, 3);

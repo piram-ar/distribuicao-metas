@@ -18,7 +18,7 @@ export const PERFIS = {
   },
   PLANEJADOR_AGENCIA: {
     rotulo: 'Planejador agência',
-    descricao: 'Distribui as metas das agências vinculadas a ele entre os grupos de carteira e envia para a validação do GRD.',
+    descricao: 'Distribui as metas das agências vinculadas a ele entre os grupos de carteira e envia para a validação do GRD ou, se o ciclo não a exige, valida na própria agência.',
   },
 };
 
@@ -31,6 +31,8 @@ const MATRIZ = {
   'mesa.editar': ['ADMINISTRADOR', 'GRD', 'PLANEJADOR_AGENCIA'],
   'mesa.enviar': ['ADMINISTRADOR', 'PLANEJADOR_AGENCIA'],
   'mesa.validar': ['ADMINISTRADOR', 'GRD'],
+  // v2.4: a agência valida a própria distribuição sem o GRD, só no rascunho e se o ciclo não exige o GRD (src/mesa.js).
+  'mesa.validar_agencia': ['ADMINISTRADOR', 'PLANEJADOR_AGENCIA'],
   'mesa.devolver': ['ADMINISTRADOR', 'GRD'],
   'mesa.reabrir': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
   'mesa.repactuar': ['ADMINISTRADOR', 'PLANEJADOR_MASTER'],
