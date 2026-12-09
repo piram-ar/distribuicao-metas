@@ -276,7 +276,12 @@ Como as senhas são protegidas:
 - A senha pessoal precisa ter pelo menos `PASSWORD_MIN_LENGTH` caracteres (padrão 10), com letras e números, e
   não pode conter o login nem o nome. Ela é trocada pelo menu lateral → **Alterar senha**.
 - Depois de `LOGIN_MAX_FAILURES` erros seguidos (padrão 5), a conta é bloqueada por `LOGIN_LOCK_MINUTES` minutos
-  (padrão 15). Há ainda um limite de 30 falhas por IP a cada 15 minutos.
+  (padrão 15). Há ainda uma trava por endereço IP: `LOGIN_IP_MAX_FAILURES` falhas (padrão 100) a cada 15 minutos.
+  Com ela ligada, quem erra a senha recebe "muitas tentativas a partir desta rede", mas a senha certa sempre entra.
+  Os endereços de `LOGIN_IP_ISENTOS` (rede interna, saída do proxy) ficam fora dela. O endereço que atinge o limite
+  aparece como `IP_BLOQUEADO` na auditoria.
+- Na troca de senha (inclusive a temporária do primeiro acesso), a senha atual errada soma nas falhas da conta; no
+  bloqueio, a sessão é encerrada.
 - A mensagem de erro é a mesma para login inexistente e senha errada. Login, falhas, bloqueios e trocas de senha
   ficam em **Usuários e acessos → Auditoria**.
 - Trocar a senha encerra as sessões nos outros computadores. O cookie de sessão é `HttpOnly`, `SameSite=Lax` e
@@ -458,14 +463,16 @@ seção 7). O instalador deixa desligado o backup local da aplicação.
 
 - [ ] `APP_ENV=production`, `AUTH_MODE=local` e `PUBLIC_URL` com `https://`.
 - [ ] `HOST=127.0.0.1`: a porta 3000 não fica aberta na rede, só o Apache (443) atende.
-- [ ] `TRUST_PROXY=true` apenas porque o Apache está na frente.
+- [ ] `TRUST_PROXY=true` apenas porque o Apache está na frente. Confira em **Auditoria** que os logins mostram o IP
+      de cada usuário, e não `127.0.0.1` para todos.
+- [ ] Se os usuários chegam por NAT ou proxy corporativo (o mesmo IP para muitos), `LOGIN_IP_ISENTOS` com essa faixa.
 - [ ] `metas.env` com permissão 640 (root:metas); a senha do MySQL só ali, ou em `DB_PASSWORD_FILE` com a mesma permissão.
 - [ ] Conexão com o MySQL cifrada (`DB_SSL=true`, usuário com `REQUIRE SSL`), conferindo o certificado (`DB_SSL_CA`).
 - [ ] Usuário do MySQL com permissões só no schema da aplicação e liberado só a partir do IP deste servidor.
 - [ ] Certificado válido e HTTP redirecionando para HTTPS.
 - [ ] SELinux em `enforcing` (`getenforce`), com `httpd_can_network_connect` ligado.
 - [ ] Backup do banco na rotina do DBA (MySQL) ou da TI (pasta de backups do SQLite), com cópia fora do servidor.
-- [ ] Revisão periódica da auditoria (`LOGIN_NEGADO`, `CONTA_BLOQUEADA`, `ACESSO_NEGADO`).
+- [ ] Revisão periódica da auditoria (`LOGIN_NEGADO`, `CONTA_BLOQUEADA`, `IP_BLOQUEADO`, `ACESSO_NEGADO`).
 
 ## 12. Migrar uma instalação Windows existente
 
@@ -499,5 +506,6 @@ seção 7). O instalador deixa desligado o backup local da aplicação.
 | Login volta sempre para a tela de entrada | Acesso por `http://` ou por um nome diferente do `PUBLIC_URL` (cookie `Secure`) | Acesse pelo endereço exato do `PUBLIC_URL`, com HTTPS |
 | "Conta bloqueada por tentativas inválidas" | Erros de senha seguidos | Aguarde ou use **Nova senha** (ou `metas-admin redefinir-senha`) |
 | Auditoria mostra `127.0.0.1` como IP de todos | `TRUST_PROXY` desligado | `TRUST_PROXY=true` e reinicie |
+| "Muitas tentativas sem sucesso a partir desta rede" para várias pessoas (auditoria com `IP_BLOQUEADO`) | Muita gente errando a senha atrás do mesmo IP (NAT, proxy, `TRUST_PROXY` desligado) | A senha certa continua entrando. Para soltar na hora: `systemctl restart distribuicao-metas` (o contador fica só na memória). Para não repetir: `LOGIN_IP_ISENTOS` com a faixa da rede e confira o `TRUST_PROXY` |
 | Painel lento com muitas agências | Latência entre a aplicação e o MySQL | Mantenha os dois servidores na mesma rede; confira a latência (`ping`) |
 | `metas-admin`: "database is locked" (SQLite) | Operação longa em andamento no serviço | Tente de novo em alguns segundos |

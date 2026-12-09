@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { aleatorio, criarClienteEntra, ErroOidc } from './oidc.js';
 import { auditar, obterUsuario, PERFIS } from './acesso.js';
 import { gerarHash, verificarSenha, validarNovaSenha } from './senhas.js';
@@ -73,7 +74,8 @@ function redirecionar(res, destino, cabecalhos = {}) {
 }
 
 export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = false, log = console.log } = {}) {
-  const { modo, urlPublica = null, sessaoHoras = 10, inatividadeMinutos = 120, senhaMinimo = 10, maxFalhas = 5, bloqueioMinutos = 15 } = opcoes;
+  const { modo, urlPublica = null, sessaoHoras = 10, inatividadeMinutos = 120, senhaMinimo = 10, maxFalhas = 5, bloqueioMinutos = 15,
+    ipMaxFalhas = 100, ipIsentos = [] } = opcoes;
   const seguro = Boolean(urlPublica?.startsWith('https:'));
   // Na subpasta (PUBLIC_URL https://.../metas), links, redirecionamentos e cookies levam o prefixo; os cookies ficam
   // restritos a ele e não chegam aos outros sistemas publicados no mesmo nome.
@@ -197,24 +199,42 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
   }
 
   // ---------------- Login local (usuário e senha) ----------------
-  // Além do bloqueio da conta após LOGIN_MAX_FAILURES erros, limita as falhas por endereço IP.
+  // Além do bloqueio da conta após LOGIN_MAX_FAILURES erros, limita as falhas por endereço IP (LOGIN_IP_MAX_FAILURES
+  // em 15 min; 0 desliga). Numa rede com NAT ou proxy corporativo todos chegam pelo mesmo endereço, por isso (v2.4.1):
+  // a trava só recusa quem erra (a senha certa de um usuário ativo e não bloqueado sempre entra), as tentativas já
+  // recusadas pela trava não somam, e os endereços de LOGIN_IP_ISENTOS ficam fora dela (o bloqueio da conta vale).
   const falhasPorIp = new Map(); // ip → { n, desde }
   const JANELA_IP = 15 * 60000;
-  const MAX_FALHAS_IP = 30;
+  const isentos = new net.BlockList();
+  for (const r of ipIsentos) isentos.addSubnet(r.endereco, r.prefixo, r.tipo);
+  const ipIsento = (ip) => {
+    if (!ip || !ipMaxFalhas) return true;
+    const tipo = net.isIP(ip) === 6 ? 'ipv6' : 'ipv4';
+    try { return isentos.check(ip, tipo); } catch { return false; }
+  };
   let hashFicticio = null; // conferido quando o login não existe: o tempo de resposta não revela quem está cadastrado
 
   function ipBloqueado(ip) {
+    if (ipIsento(ip)) return false;
     const r = falhasPorIp.get(ip);
     if (r && Date.now() - r.desde > JANELA_IP) falhasPorIp.delete(ip);
-    return Boolean(falhasPorIp.get(ip)?.n >= MAX_FALHAS_IP);
+    return Boolean(falhasPorIp.get(ip)?.n >= ipMaxFalhas);
   }
 
-  function registrarFalhaIp(ip) {
+  const minutosDoBloqueioIp = (ip) => Math.max(1, Math.ceil((falhasPorIp.get(ip).desde + JANELA_IP - Date.now()) / 60000));
+
+  // Conta uma falha do endereço; ao atingir o limite, registra um único IP_BLOQUEADO na auditoria.
+  async function registrarFalhaIp(ip) {
+    if (ipIsento(ip)) return;
     const agora = Date.now();
     if (falhasPorIp.size > 10000) falhasPorIp.clear();
-    const r = falhasPorIp.get(ip);
-    if (!r || agora - r.desde > JANELA_IP) falhasPorIp.set(ip, { n: 1, desde: agora });
-    else r.n++;
+    let r = falhasPorIp.get(ip);
+    if (!r || agora - r.desde > JANELA_IP) falhasPorIp.set(ip, (r = { n: 0, desde: agora }));
+    r.n++;
+    if (r.n === ipMaxFalhas) {
+      log(`Endereço ${ip} bloqueado no login: ${r.n} falhas em 15 minutos.`);
+      await auditar(db, { usuario: null, acao: 'IP_BLOQUEADO', detalhe: `${r.n} falhas de login em 15 min; só a senha certa entra até ${new Date(r.desde + JANELA_IP).toISOString()}`, ip });
+    }
   }
 
   const aviso = (erro) => (erro ? `<p class="erro-form" role="alert">${esc(erro)}</p>` : '');
@@ -234,12 +254,21 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     const form = await lerFormulario(req);
     const login = String(form.login ?? '').trim().toLowerCase().slice(0, 200);
     const senha = String(form.senha ?? '').slice(0, 200);
+    // Endereço já bloqueado: a tentativa é conferida (a senha certa entra), mas a falha não soma de novo.
+    const bloqueadoIp = ipBloqueado(ip);
     const negado = async (detalhe, erro = 'Login ou senha inválidos.', status = 401) => {
-      registrarFalhaIp(ip);
+      if (bloqueadoIp) {
+        detalhe = `${detalhe}; endereço com muitas tentativas`;
+        if (status === 401) {
+          erro = `Login ou senha inválidos. Houve muitas tentativas sem sucesso a partir desta rede: confira a senha com calma (a correta entra normalmente) ou aguarde ${minutosDoBloqueioIp(ip)} minuto(s).`;
+          status = 429;
+        }
+      } else {
+        await registrarFalhaIp(ip);
+      }
       await auditar(db, { usuario: login || null, acao: 'LOGIN_NEGADO', detalhe, ip });
       telaLogin(res, { status, erro, login });
     };
-    if (ipBloqueado(ip)) return await negado('muitas tentativas a partir deste endereço', 'Muitas tentativas sem sucesso a partir deste computador. Aguarde 15 minutos.', 429);
 
     const registro = login ? await db.get('SELECT * FROM usuarios WHERE login = ?', login) : null;
     const agora = Date.now();
@@ -250,17 +279,21 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     hashFicticio ??= await gerarHash(aleatorio(16));
     const valida = (await verificarSenha(senha, registro?.senha_hash || hashFicticio)) && Boolean(registro?.senha_hash);
     if (!valida) {
-      if (registro) {
-        const falhas = registro.falhas_login + 1;
-        const bloquear = falhas >= maxFalhas;
-        await db.run('UPDATE usuarios SET falhas_login = ?, bloqueado_ate = ? WHERE id = ?', bloquear ? 0 : falhas, bloquear ? new Date(agora + bloqueioMinutos * 60000).toISOString() : null, registro.id);
-        if (bloquear) await auditar(db, { usuario: registro.login, acao: 'CONTA_BLOQUEADA', detalhe: `${maxFalhas} tentativas inválidas; ${bloqueioMinutos} min`, ip });
-      }
+      if (registro) await falhaDaConta(registro, ip);
       return await negado(!registro ? 'login não cadastrado' : registro.senha_hash ? 'senha inválida' : 'usuário sem senha definida');
     }
     if (registro.status !== 'ATIVO') return await negado('usuário inativo', `O usuário ${registro.login} está inativo.`, 403);
     await db.run('UPDATE usuarios SET falhas_login = 0, bloqueado_ate = NULL WHERE id = ?', registro.id);
     redirecionar(res, em(registro.senha_temporaria ? '/auth/trocar-senha' : '/'), { 'Set-Cookie': await criarSessao(await obterUsuario(db, registro.id), req) });
+  }
+
+  // Soma uma senha errada na conta; na LOGIN_MAX_FAILURES-ésima, bloqueia a conta. Devolve true se bloqueou.
+  async function falhaDaConta(registro, ip) {
+    const falhas = registro.falhas_login + 1;
+    const bloquear = falhas >= maxFalhas;
+    await db.run('UPDATE usuarios SET falhas_login = ?, bloqueado_ate = ? WHERE id = ?', bloquear ? 0 : falhas, bloquear ? new Date(Date.now() + bloqueioMinutos * 60000).toISOString() : null, registro.id);
+    if (bloquear) await auditar(db, { usuario: registro.login, acao: 'CONTA_BLOQUEADA', detalhe: `${maxFalhas} tentativas inválidas; ${bloqueioMinutos} min`, ip });
+    return bloquear;
   }
 
   function telaTrocaSenha(res, usuario, { status = 200, erro = '' } = {}) {
@@ -285,12 +318,18 @@ export function criarAutenticacao(db, opcoes, { cliente = null, confiarProxy = f
     const ip = ipDe(req);
     const form = await lerFormulario(req);
     const erro = (mensagem, status = 422) => telaTrocaSenha(res, usuario, { status, erro: mensagem });
-    if (ipBloqueado(ip)) return erro('Muitas tentativas sem sucesso a partir deste computador. Aguarde 15 minutos.', 429);
-    const { senha_hash: hashAtual } = await db.get('SELECT senha_hash FROM usuarios WHERE id = ?', usuario.id);
+    // Aqui a pessoa já entrou, então a trava é da conta, não do endereço (v2.4.1): a senha atual errada soma nas
+    // falhas da conta e, ao bloquear, encerra as sessões do usuário.
+    const registro = await db.get('SELECT * FROM usuarios WHERE id = ?', usuario.id);
     const atual = String(form.atual ?? '').slice(0, 200);
-    if (!(await verificarSenha(atual, hashAtual))) {
-      registrarFalhaIp(ip);
+    if (!(await verificarSenha(atual, registro.senha_hash))) {
       await auditar(db, { usuario: usuario.login, acao: 'SENHA_TROCA_NEGADA', detalhe: 'senha atual não confere', ip });
+      if (await falhaDaConta(registro, ip)) {
+        await db.run('DELETE FROM sessoes WHERE usuario_id = ?', usuario.id);
+        return pagina(res, 423, 'Conta bloqueada', `<h1>Conta bloqueada</h1><p>${maxFalhas} tentativas com a senha ${usuario.trocar_senha ? 'temporária' : 'atual'} errada. A sessão foi encerrada.</p>
+          <p class="sub">Tente de novo em ${bloqueioMinutos} minuto(s) ou peça ao administrador uma nova senha temporária.</p>
+          <p><a class="btn" href="${base}/auth/login">Voltar ao login</a></p>`);
+      }
       return erro(usuario.trocar_senha ? 'A senha temporária não confere.' : 'A senha atual não confere.', 401);
     }
     const nova = String(form.nova ?? '');

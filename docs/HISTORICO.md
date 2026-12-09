@@ -3,6 +3,30 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.4.1 — 09/12/2026 · Login de muita gente atrás do mesmo endereço IP
+
+Ocorrência: num evento, todos na mesma rede (máquinas com IPs distintos) ficaram 15 minutos sem conseguir entrar,
+inclusive com a senha certa, e quem estava no primeiro acesso não conseguia trocar a senha temporária.
+
+Causa: além do bloqueio por conta (5 erros), havia um limite de **30 falhas por endereço IP em 15 minutos**, somando
+todos os usuários, conferido **antes** da senha. O servidor não vê o IP de cada máquina, e sim o endereço pelo qual a
+rede chega até ele (NAT, proxy corporativo ou o próprio Apache, se o `TRUST_PROXY` estiver desligado). Com muita gente
+digitando a senha temporária pela primeira vez, 30 erros vieram rápido e o endereço ficou travado para todos, também
+na tela de troca de senha. As sessões já abertas não foram encerradas pela trava; quem saiu, abriu outro navegador ou
+estava na troca de senha ficou de fora.
+
+Correção (proposta aprovada em 09/12/2026):
+- Com a trava do endereço ligada, **a senha certa de um usuário ativo e não bloqueado sempre entra**; só quem erra
+  recebe "muitas tentativas a partir desta rede". O bloqueio por conta continua protegendo cada usuário.
+- Limite configurável `LOGIN_IP_MAX_FAILURES` (padrão **100**; 0 desliga) e `LOGIN_IP_ISENTOS` com as faixas da rede
+  interna ou do proxy, que ficam fora da trava por IP.
+- A troca de senha não olha mais o IP: a senha atual errada soma nas falhas da conta e, no bloqueio, a sessão termina.
+- As tentativas já recusadas pela trava não somam de novo; um único `IP_BLOQUEADO` vai para a auditoria (e o log).
+- Documentação: conferência do `TRUST_PROXY` e do `LOGIN_IP_ISENTOS` no checklist e o que fazer na hora (reiniciar o
+  serviço zera o contador, que fica só na memória).
+
+Sem mudança de banco.
+
 ## v2.4.0 — 08/12/2026 · Pausa do ciclo, validação do GRD opcional e Mesa sem o realizado de 12 meses
 
 Pedido:

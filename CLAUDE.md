@@ -323,7 +323,11 @@ usuário (a SPA não recarrega só com mudança de hash).
   auditoria), com `senha_temporaria = 1`. Com ela, a sessão só abre `/auth/trocar-senha` e as rotas
   `naTrocaDeSenha` (`/api/sessao`, `/api/meta`, sair); o resto devolve **428**. Regras da nova senha em
   `validarNovaSenha` (tamanho `PASSWORD_MIN_LENGTH`, letras e números, sem login/nome). Bloqueio após
-  `LOGIN_MAX_FAILURES` por `LOGIN_LOCK_MINUTES`, mais 30 falhas por IP em 15 min (em memória). Login inexistente
+  `LOGIN_MAX_FAILURES` por `LOGIN_LOCK_MINUTES`, mais a trava por IP (v2.4.1, depois de um evento em que todos estavam
+  atrás do mesmo IP e ninguém entrou por 15 min): `LOGIN_IP_MAX_FAILURES` falhas em 15 min (padrão 100, 0 desliga, em
+  memória); com ela ligada **a senha certa sempre entra** (só quem erra recebe 429), a tentativa já recusada não soma,
+  um `IP_BLOQUEADO` vai para a auditoria e `LOGIN_IP_ISENTOS` (faixas, `net.BlockList`) fica de fora. A troca de senha
+  não olha o IP: a senha atual errada soma nas falhas da conta e o bloqueio encerra as sessões. Login inexistente
   confere um hash fictício (mesmo tempo) e recebe a mesma mensagem. Trocar a senha encerra as outras sessões;
   "Nova senha" encerra todas. `obterUsuario`/`listarUsuarios` removem `senha_hash` (expõem só `possui_senha`).
 - Primeiro administrador do login local: `metas-admin criar-admin` (Linux) / `npm run usuarios -- criar-admin`.

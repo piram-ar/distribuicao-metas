@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'];
 export const MODOS_AUTH = ['local', 'entra', 'simulado', 'desativado'];
@@ -57,6 +58,10 @@ export function carregarConfig(raiz, env = process.env) {
       senhaMinimo: numero(env, 'PASSWORD_MIN_LENGTH', 10),
       maxFalhas: numero(env, 'LOGIN_MAX_FAILURES', 5),
       bloqueioMinutos: numero(env, 'LOGIN_LOCK_MINUTES', 15),
+      // Trava por endereço IP (v2.4.1): falhas de login vindas do mesmo endereço em 15 min; 0 desliga. Os endereços
+      // de LOGIN_IP_ISENTOS (rede interna, saída do NAT ou do proxy corporativo) não entram na trava.
+      ipMaxFalhas: inteiroOuZero(env, 'LOGIN_IP_MAX_FAILURES', 100),
+      ipIsentos: redes(env, 'LOGIN_IP_ISENTOS'),
       // Microsoft Entra ID.
       tenantId: texto('ENTRA_TENANT_ID') || doArquivo.auth?.tenantId || null,
       clientId: texto('ENTRA_CLIENT_ID') || doArquivo.auth?.clientId || null,
@@ -115,6 +120,29 @@ function booleano(env, nome, padrao) {
   if (['1', 'true', 'sim', 'yes', 'on'].includes(v)) return true;
   if (['0', 'false', 'nao', 'não', 'no', 'off'].includes(v)) return false;
   throw new Error(`${nome} inválido: ${env[nome]} (use true ou false).`);
+}
+
+function inteiroOuZero(env, nome, padrao) {
+  const v = (env[nome] ?? '').trim();
+  const n = Number(v || padrao);
+  if (!Number.isInteger(n) || n < 0) throw new Error(`${nome} deve ser um número inteiro, 0 ou maior (recebido: ${v}).`);
+  return n;
+}
+
+// Lista de endereços e faixas separados por vírgula ou espaço: 10.0.0.0/8, 192.168.1.20, fd00::/8.
+export function redes(env, nome) {
+  const v = (env[nome] ?? '').trim();
+  if (!v) return [];
+  return v.split(/[\s,;]+/).filter(Boolean).map((item) => {
+    const [endereco, prefixoTexto, ...resto] = item.split('/');
+    const versao = net.isIP(endereco);
+    const maximo = versao === 6 ? 128 : 32;
+    const prefixo = prefixoTexto === undefined ? maximo : Number(prefixoTexto);
+    if (!versao || resto.length || !/^\d*$/.test(prefixoTexto ?? '') || prefixoTexto === '' || prefixo > maximo) {
+      throw new Error(`${nome} inválido: ${item} (use endereços ou faixas como 10.0.0.0/8, separados por vírgula).`);
+    }
+    return { endereco, prefixo, tipo: versao === 6 ? 'ipv6' : 'ipv4' };
+  });
 }
 
 function numero(env, nome, padrao) {

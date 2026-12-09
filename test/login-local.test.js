@@ -45,6 +45,20 @@ test('configuração: APP_ENV separa desenvolvimento e produção', () => {
     assert.throws(() => carregarConfig(raiz, { ...base, PASSWORD_MIN_LENGTH: '6' }), /PASSWORD_MIN_LENGTH/);
     assert.throws(() => carregarConfig(raiz, { ...base, AUTH_MODE: 'entra' }), /ENTRA_TENANT_ID/);
 
+    // Trava de login por endereço IP (v2.4.1): padrão 100 falhas, 0 desliga, endereços isentos por faixa.
+    assert.equal(prod.auth.ipMaxFalhas, 100);
+    assert.deepEqual(prod.auth.ipIsentos, []);
+    assert.equal(carregarConfig(raiz, { ...base, LOGIN_IP_MAX_FAILURES: '0' }).auth.ipMaxFalhas, 0);
+    assert.throws(() => carregarConfig(raiz, { ...base, LOGIN_IP_MAX_FAILURES: '-1' }), /LOGIN_IP_MAX_FAILURES/);
+    assert.deepEqual(carregarConfig(raiz, { ...base, LOGIN_IP_ISENTOS: '10.0.0.0/8, 192.168.1.20 fd00::/8' }).auth.ipIsentos, [
+      { endereco: '10.0.0.0', prefixo: 8, tipo: 'ipv4' },
+      { endereco: '192.168.1.20', prefixo: 32, tipo: 'ipv4' },
+      { endereco: 'fd00::', prefixo: 8, tipo: 'ipv6' },
+    ]);
+    for (const invalido of ['10.0.0.0/33', 'rede-interna', '10.0.0.0/', '10.0.0.0/8/1', '10.0.0.0/x']) {
+      assert.throws(() => carregarConfig(raiz, { ...base, LOGIN_IP_ISENTOS: invalido }), /LOGIN_IP_ISENTOS/, invalido);
+    }
+
     // MySQL em produção: credenciais por variáveis; DB_PATH deixa de ser exigido.
     const mysql = { APP_ENV: 'production', PUBLIC_URL: base.PUBLIC_URL, DB_CLIENT: 'mysql', DB_HOST: 'banco.coop.local', DB_NAME: 'metas', DB_USER: 'metas_app', DB_PASSWORD: 's3gr3d0' };
     const comMysql = carregarConfig(raiz, { ...mysql, DB_SSL: 'true', DB_POOL_SIZE: '5' });
@@ -201,6 +215,74 @@ test('login local: senha temporária obriga a troca, bloqueio por tentativas e r
     const saida = await srv.formulario('/auth/sair', {}, sessao);
     assert.equal(saida.location, '/auth/login');
     assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: sessao })).status, 401);
+  } finally {
+    await srv.fechar();
+  }
+});
+
+// Evento com todos na mesma rede (v2.4.1): o servidor vê um único endereço (NAT, proxy ou o Apache sem TRUST_PROXY).
+test('login local: a trava por endereço IP não impede a senha certa e respeita os endereços isentos', async () => {
+  const db = await bancoVazio();
+  await popularSeed(db);
+  const senha = 'cafe com leite 2027';
+  await acesso.criarUsuario(db, { login: 'carla.master', nome: 'Carla Souza', perfil: 'PLANEJADOR_MASTER' }, { senhaHash: await gerarHash(senha) });
+  await db.run("UPDATE usuarios SET senha_temporaria = 0 WHERE login = 'carla.master'");
+
+  const srv = await subirServidor(db, { modo: 'local', urlPublica: 'https://metas.coop.local', maxFalhas: 5, bloqueioMinutos: 15, ipMaxFalhas: 3 });
+  try {
+    // Três pessoas diferentes erram: o endereço atinge o limite e a auditoria registra um único IP_BLOQUEADO.
+    for (const login of ['joao', 'maria', 'pedro']) assert.equal((await srv.formulario('/auth/entrar', { login, senha: 'errada' })).status, 401);
+    const recusada = await srv.formulario('/auth/entrar', { login: 'carla.master', senha: 'errada' });
+    assert.equal(recusada.status, 429);
+    assert.match(recusada.texto, /a correta entra normalmente/);
+    for (let i = 0; i < 3; i++) await srv.formulario('/auth/entrar', { login: `outro${i}`, senha: 'errada' });
+    assert.equal((await acesso.listarAuditoria(db, { acao: 'IP_BLOQUEADO' })).length, 1);
+    // A senha errada da Carla ainda conta na conta dela (1 de 5), mas não bloqueou a conta.
+    assert.equal((await db.get("SELECT falhas_login FROM usuarios WHERE login = 'carla.master'")).falhas_login, 1);
+
+    // Com o endereço bloqueado, a senha certa entra.
+    const entrada = await srv.formulario('/auth/entrar', { login: 'carla.master', senha });
+    assert.equal(entrada.status, 302);
+    assert.equal(entrada.location, '/');
+    assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: cookieSessao(entrada) })).status, 200);
+  } finally {
+    await srv.fechar();
+  }
+
+  // Endereço isento e trava desligada: nenhuma tentativa recebe 429 (o bloqueio da conta continua valendo).
+  for (const opcoes of [{ ipIsentos: [{ endereco: '127.0.0.0', prefixo: 8, tipo: 'ipv4' }] }, { ipMaxFalhas: 0 }]) {
+    const outro = await subirServidor(db, { modo: 'local', urlPublica: 'https://metas.coop.local', maxFalhas: 5, bloqueioMinutos: 15, ipMaxFalhas: 3, ...opcoes });
+    try {
+      for (let i = 0; i < 6; i++) assert.equal((await outro.formulario('/auth/entrar', { login: `ninguem${i}`, senha: 'errada' })).status, 401);
+    } finally {
+      await outro.fechar();
+    }
+  }
+  assert.equal((await acesso.listarAuditoria(db, { acao: 'IP_BLOQUEADO' })).length, 1);
+});
+
+test('login local: a troca de senha usa a trava da conta, não a do endereço', async () => {
+  const db = await bancoVazio();
+  await popularSeed(db);
+  const temporaria = 'Wxyz-Mnpq-Rs45';
+  await acesso.criarUsuario(db, { login: 'davi.master', nome: 'Davi Rocha', perfil: 'PLANEJADOR_MASTER' }, { senhaHash: await gerarHash(temporaria) });
+  const srv = await subirServidor(db, { modo: 'local', urlPublica: 'https://metas.coop.local', maxFalhas: 3, bloqueioMinutos: 15, ipMaxFalhas: 1 });
+  try {
+    // O endereço já está bloqueado (uma falha de outra pessoa), mas quem acerta a senha temporária entra e troca a senha.
+    await srv.formulario('/auth/entrar', { login: 'ninguem', senha: 'errada' });
+    const entrada = await srv.formulario('/auth/entrar', { login: 'davi.master', senha: temporaria });
+    assert.equal(entrada.location, '/auth/trocar-senha');
+    const sessao = cookieSessao(entrada);
+    const trocar = (atual) => srv.formulario('/auth/trocar-senha', { atual, nova: 'cafe com leite 2027', confirmacao: 'cafe com leite 2027' }, sessao);
+    assert.equal((await trocar('errada1')).status, 401);
+    assert.equal((await trocar('errada2')).status, 401);
+    // Na terceira senha errada a conta é bloqueada e a sessão, encerrada.
+    const bloqueada = await trocar('errada3');
+    assert.equal(bloqueada.status, 423);
+    assert.match(bloqueada.texto, /sessão foi encerrada/);
+    assert.equal((await srv.chamar('GET', '/api/sessao', { cookie: sessao })).status, 401);
+    assert.equal((await srv.formulario('/auth/entrar', { login: 'davi.master', senha: temporaria })).status, 423);
+    assert.ok((await acesso.listarAuditoria(db, { acao: 'CONTA_BLOQUEADA' })).some((a) => a.usuario === 'davi.master'));
   } finally {
     await srv.fechar();
   }

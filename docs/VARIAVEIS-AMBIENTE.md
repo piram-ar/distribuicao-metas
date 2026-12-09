@@ -68,6 +68,8 @@ conexão falhar, o serviço não sobe e o log explica o motivo (MYSQL.md, seçã
 | `PASSWORD_MIN_LENGTH` | `10` | Tamanho mínimo da senha escolhida pelo usuário (mínimo aceito: 8). Além disso, a senha precisa ter letras e números e não pode conter o login nem o nome. |
 | `LOGIN_MAX_FAILURES` | `5` | Erros de senha seguidos que bloqueiam a conta. |
 | `LOGIN_LOCK_MINUTES` | `15` | Duração do bloqueio, em minutos. O administrador desbloqueia na hora gerando uma nova senha temporária. |
+| `LOGIN_IP_MAX_FAILURES` | `100` | Falhas de login vindas do mesmo endereço IP em 15 minutos que ligam a trava do endereço; `0` desliga. Com a trava ligada, quem erra a senha recebe 429, mas a senha certa de um usuário ativo e não bloqueado sempre entra. Numa rede com NAT ou proxy corporativo todos chegam pelo mesmo endereço: por isso o limite é alto. |
+| `LOGIN_IP_ISENTOS` | vazio | Endereços e faixas fora da trava por IP, separados por vírgula (ex.: `10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16` ou o IP de saída do proxy corporativo). O bloqueio da conta continua valendo para eles. |
 
 Somente com `AUTH_MODE=entra`:
 
