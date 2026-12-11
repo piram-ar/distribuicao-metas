@@ -3,6 +3,23 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.4.2 — 10/12/2026 · Correção da migração do MySQL da v2.4
+
+Ocorrência: ao aplicar a v2.4.1 em produção, o serviço não subiu: "Não foi possível abrir o banco de dados. MySQL (…):
+Cannot add foreign key constraint".
+
+Causa: a tabela nova da v2.4, `ciclo_pausas`, tinha a chave estrangeira `ano_ciclo → ciclos(ano)` com `ON DELETE
+CASCADE` e, ao mesmo tempo, a coluna gerada `aberta_ano` (STORED) calculada a partir de `ano_ciclo`, que garante uma só
+pausa aberta por ciclo. O MySQL 8 não aceita ação referencial (CASCADE, SET NULL) na coluna base de uma coluna gerada
+STORED. O SQLite não tem essa regra, e a v2.4 não tinha rodado num MySQL (`npm run test:mysql`), como estava avisado.
+O MySQL faz o `CREATE TABLE` por inteiro ou nada, e a versão do esquema só é gravada no fim: o banco ficou como estava.
+
+Correção:
+- `ciclo_pausas` no MySQL sem `ON DELETE CASCADE`, como as tabelas de vínculo com coluna `vigente_*`. A aplicação não
+  exclui ciclos, então nada muda no uso; no SQLite a tabela continua igual.
+- Teste novo (`test/esquema-mysql.test.js`) que confere no texto do esquema MySQL as regras de chave estrangeira com
+  coluna gerada e com CHECK, sem precisar de um servidor MySQL.
+
 ## v2.4.1 — 09/12/2026 · Login de muita gente atrás do mesmo endereço IP
 
 Ocorrência: num evento, todos na mesma rede (máquinas com IPs distintos) ficaram 15 minutos sem conseguir entrar,

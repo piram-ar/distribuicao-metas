@@ -153,7 +153,10 @@ usuário (a SPA não recarrega só com mudança de hash).
   em `src/copiar-sqlite-mysql.js`).
 - Tipos no MySQL: ids `INT`, valores ×100 `BIGINT`, datas e instantes como texto ISO (`VARCHAR`), como no SQLite.
   Colação `utf8mb4_0900_as_ci`. O índice único "só do vínculo vigente" (`WHERE fim IS NULL` no SQLite) é uma
-  coluna gerada `vigente_<dono>` com índice único. Índices únicos compostos têm o nome das colunas separadas por
+  coluna gerada `vigente_<dono>` com índice único. **A chave estrangeira na coluna base de uma coluna gerada STORED não
+  pode ter `ON DELETE/UPDATE CASCADE` ou `SET NULL`** (o MySQL recusa com "Cannot add foreign key constraint"; foi o
+  erro da v2.4.0/2.4.1 na `ciclo_pausas`, corrigido na v2.4.2), nem coluna com essa ação pode estar numa CHECK. O
+  `test/esquema-mysql.test.js` confere as duas regras sem servidor MySQL. Índices únicos compostos têm o nome das colunas separadas por
   `__` (a mensagem de duplicidade usa isso). A sessão MySQL usa `PIPES_AS_CONCAT` (o `||` concatena como no
   SQLite), sem `ONLY_FULL_GROUP_BY`, com `decimalNumbers` (SUM chega como Number) e `FOUND_ROWS` (`changes` =
   linhas encontradas, como no SQLite).

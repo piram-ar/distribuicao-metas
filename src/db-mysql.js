@@ -260,7 +260,9 @@ export const ESQUEMA_MYSQL = [
   CHECK (fim >= inicio),
   FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano) ON DELETE CASCADE
 ) ${TABELA}`],
-  // Pausas do ciclo para manutenção (v2.4); uma só aberta (fim nulo) por ciclo.
+  // Pausas do ciclo para manutenção (v2.4); uma só aberta (fim nulo) por ciclo. A chave estrangeira não tem ON DELETE
+  // CASCADE: o MySQL recusa ação referencial na coluna base de uma coluna gerada STORED ("Cannot add foreign key
+  // constraint", v2.4.2), como nas tabelas de vínculo. A aplicação não exclui ciclos.
   ['ciclo_pausas', `CREATE TABLE IF NOT EXISTS ciclo_pausas (
   id INT AUTO_INCREMENT PRIMARY KEY,
   ano_ciclo INT NOT NULL,
@@ -272,7 +274,7 @@ export const ESQUEMA_MYSQL = [
   aberta_ano INT GENERATED ALWAYS AS (CASE WHEN fim IS NULL THEN ano_ciclo END) STORED,
   UNIQUE KEY ux_pausa_aberta (aberta_ano),
   CHECK (fim IS NULL OR fim >= inicio),
-  FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano) ON DELETE CASCADE
+  FOREIGN KEY (ano_ciclo) REFERENCES ciclos(ano)
 ) ${TABELA}`],
   ['metas_matriz', `CREATE TABLE IF NOT EXISTS metas_matriz (
   id INT AUTO_INCREMENT PRIMARY KEY,
