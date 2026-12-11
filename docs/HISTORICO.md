@@ -3,6 +3,27 @@
 Registro das versões e das decisões tomadas, com o motivo. A memória técnica para quem for alterar o código
 está no [CLAUDE.md](../CLAUDE.md).
 
+## v2.5.0 — 11/12/2026 · Colar do Excel na Mesa
+
+Pedido do usuário: o planejador monta os 12 meses de um grupo (ou vários grupos) no Excel e quer colar tudo na Mesa
+de uma vez.
+
+- Colar várias células num mês da Mesa preenche a grade a partir dele, como no Excel: colunas = meses seguintes,
+  linhas = grupos seguintes visíveis (sem as linhas de subtotal do gerente). A leitura e o encaixe ficam em
+  `public/js/colagem.js` (funções puras, com teste em `test/colagem.test.js`); a tela usa o mesmo `lerEntrada` da
+  digitação.
+- Decisões do usuário: aceitar bloco (vários grupos × meses); célula vazia vale zero; uma coluna da planilha desce pelos
+  grupos (segue o formato do Excel); a meta anual continua aceitando só um valor.
+- Lembrete pedido pelo usuário: antes de aplicar, um diálogo mostra a prévia (grupo, gerente, valor de cada mês e total
+  do ano) e pede para conferir se os valores são do grupo certo e, num bloco, se a ordem das linhas e colunas da
+  planilha bate com a da grade. Há também uma dica fixa acima da grade.
+- Tudo ou nada: valor inválido (formato, casas decimais em produto por unidade, negativo onde o produto não aceita),
+  trecho que passa de dezembro ou do último grupo, ou que cai num grupo que saiu do segmento não cola nada.
+- Correção junto: antes, colar várias células num campo emendava os números (a leitura descarta espaços e
+  tabulações): `100⇥200` virava 100200. Agora isso não acontece nem na meta anual, que recusa a colagem com um aviso.
+- Nada muda no servidor, no banco ou na API: o salvar continua conferindo tudo.
+- Testada pelo usuário no navegador, com colagens reais do Excel (linha, bloco, recusas e cancelamento).
+
 ## v2.4.2 — 10/12/2026 · Correção da migração do MySQL da v2.4
 
 Ocorrência: ao aplicar a v2.4.1 em produção, o serviço não subiu: "Não foi possível abrir o banco de dados. MySQL (…):

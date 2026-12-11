@@ -11,6 +11,7 @@ import {
 } from '../shared/engine.js';
 import { parseCentavos } from '../shared/numeros.js';
 import { textoSituacao } from '../shared/calendario.js';
+import { lerColagem, colagemMultipla, encaixarColagem } from './colagem.js';
 
 const ETAPAS = [['RASCUNHO', 'Distribuição pela agência'], ['ENVIADA', 'Validação do GRD'], ['VALIDADA', 'Validada']];
 const EVENTOS = { ENVIAR: 'Enviada para validação', VALIDAR: 'Validada', DEVOLVER: 'Devolvida para a agência', REABRIR: 'Reaberta' };
@@ -432,6 +433,9 @@ export async function telaMesa(raiz, ctx, params) {
         </div>
       </div>
       <div class="aviso aviso-erro" id="alertas" hidden></div>
+      ${ro ? '' : `<p class="ajuda dica-colagem">Para colar valores copiados do Excel, clique no mês onde o trecho começa e cole (Ctrl+V):
+        as colunas vão para os meses seguintes e as linhas para os grupos seguintes, na ordem da grade. Antes de aplicar, a Mesa
+        mostra em qual grupo e mês cada valor vai entrar.</p>`}
 
       <div class="grade-wrap">
         <table class="grade">
@@ -566,6 +570,12 @@ export async function telaMesa(raiz, ctx, params) {
     r.anual.addEventListener('focus', () => aoFocar(r.anual));
     r.anual.addEventListener('blur', () => aoSair(r.anual));
     r.anual.addEventListener('keydown', navegar);
+    // A meta anual recebe um valor só: várias células coladas aqui virariam um número emendado.
+    r.anual.addEventListener('paste', (e) => {
+      if (!colagemMultipla(lerColagem(e.clipboardData?.getData('text/plain')))) return;
+      e.preventDefault();
+      toast('A meta ajustada anual recebe um valor só. Para colar os meses, clique no primeiro mês do grupo e cole de novo.', 'erro', 8000);
+    });
     r.anual.addEventListener('input', () => {
       const valor = lerEntrada(r.anual.value);
       r.anual.classList.toggle('invalida', valor === null);
@@ -581,6 +591,7 @@ export async function telaMesa(raiz, ctx, params) {
       input.addEventListener('focus', () => aoFocar(input));
       input.addEventListener('blur', () => aoSair(input));
       input.addEventListener('keydown', navegar);
+      input.addEventListener('paste', (e) => colarCelulas(e, it, m));
       input.addEventListener('input', () => {
         const valor = lerEntrada(input.value);
         input.classList.toggle('invalida', valor === null);
@@ -595,6 +606,83 @@ export async function telaMesa(raiz, ctx, params) {
     r.trava.addEventListener('click', () => {
       it.travado = !it.travado;
       recalcular();
+    });
+  }
+
+  // Colagem de várias células (v2.5): o trecho copiado da planilha entra a partir do mês focado, como no Excel (colunas
+  // = meses seguintes; linhas = grupos seguintes visíveis, sem as linhas de subtotal do gerente). Tudo ou nada, e só
+  // depois de o usuário conferir no diálogo qual grupo recebe cada linha e qual mês cada coluna.
+  async function colarCelulas(e, it, m) {
+    const matriz = lerColagem(e.clipboardData?.getData('text/plain'));
+    if (!colagemMultipla(matriz)) return; // um valor só: segue como digitação
+    e.preventDefault();
+    const visiveis = s.itens.filter((i) => !i.refs.tr.hidden);
+    const daqui = visiveis.slice(visiveis.indexOf(it));
+    const r = encaixarColagem(matriz, {
+      linhas: daqui.map((i) => ({ rotulo: i.grupo_nome, editavel: !i.encerrado })),
+      colunas: MESES.slice(m),
+      ler: lerEntrada,
+    });
+    if (r.erro) {
+      toast(`${r.erro} Nada foi colado.`, 'erro', 9000);
+      return;
+    }
+    const destinos = r.destinos.map((d) => ({ item: daqui[d.linha], valores: d.valores }));
+    if (!await confirmarColagem(destinos, m)) return;
+    for (const { item, valores } of destinos) {
+      valores.forEach((v, j) => { item.meses[m + j] = v; });
+      item.travado = true;
+    }
+    marcarSujo();
+    recalcular();
+    // A célula focada não é reescrita pelo recalcular (para não atrapalhar a digitação): escreve aqui.
+    for (const { item, valores } of destinos) valores.forEach((v, j) => { item.refs.meses[m + j].value = fmt(v); });
+    const meses = `${MESES[m]}${destinos[0].valores.length > 1 || destinos.length > 1 ? ` a ${MESES[m + Math.max(...destinos.map((d) => d.valores.length)) - 1]}` : ''}`;
+    toast(`Valores colados em ${destinos.length === 1 ? `1 grupo (${destinos[0].item.grupo_nome})` : `${destinos.length} grupos`}, ${meses}. Salve o rascunho para gravar.`, 'sucesso');
+  }
+
+  // Lembrete antes de colar: mostra a grade que vai resultar, para o usuário conferir se os valores são do grupo certo
+  // e, num bloco, se a ordem das linhas e colunas da planilha bate com a da Mesa.
+  function confirmarColagem(destinos, m) {
+    const largura = Math.max(...destinos.map((d) => d.valores.length));
+    const meses = MESES.slice(m, m + largura);
+    const bloco = destinos.length > 1;
+    const grupo = destinos[0].item;
+    const lembrete = bloco
+      ? `<p><strong>Confira se a ordem das linhas e das colunas da planilha é a mesma da grade.</strong> Cada linha copiada vai para um
+          grupo de carteira, na ordem em que eles aparecem na Mesa (as linhas de subtotal do gerente e os grupos escondidos pelo
+          filtro não contam), e cada coluna vai para um mês, a partir de ${MESES[m]}. Se a planilha estiver em outra ordem, os
+          valores vão para os grupos errados.</p>`
+      : `<p><strong>Confira se os valores copiados são do grupo ${esc(grupo.grupo_nome)}</strong>
+          (carteiras ${esc(grupo.carteiras.map((c) => c.codigo_carteira).join(', '))}). Cada coluna copiada vai para um mês,
+          a partir de ${MESES[m]}.</p>`;
+    return new Promise((resolve) => {
+      modal({
+        titulo: bloco ? `Colar ${destinos.length} linhas da planilha` : 'Colar valores da planilha',
+        largura: 1100,
+        montar(corpo, fechar) {
+          corpo.innerHTML = `<div class="aviso aviso-alerta">${lembrete}</div>
+            <div class="tabela-wrap colagem-previa"><table class="tabela compacta">
+              <thead><tr><th scope="col">Grupo de carteira</th>${meses.map((n) => `<th scope="col" class="num">${n}</th>`).join('')}
+                <th scope="col" class="num">Ano, depois de colar</th></tr></thead>
+              <tbody>${destinos.map(({ item, valores }) => {
+                const novos = item.meses.map((v, k) => (k >= m && k - m < valores.length ? valores[k - m] : v));
+                return `<tr><th scope="row">${esc(item.grupo_nome)}<small class="muted"> · ${esc(item.gerente_nome ?? 'sem gerente')}</small></th>
+                  ${meses.map((_, j) => `<td class="num">${j < valores.length ? esc(fmt(valores[j])) : '<span class="muted">—</span>'}</td>`).join('')}
+                  <td class="num"><strong>${esc(fmt(soma(novos)))}</strong></td></tr>`;
+              }).join('')}</tbody>
+            </table></div>
+            <p class="ajuda">Os grupos que receberem valores ficam travados (fora da redistribuição automática). Nada é gravado até salvar o rascunho.</p>
+            <div class="modal-acoes"><button type="button" class="btn" data-nao>Cancelar</button>
+              <button type="button" class="btn btn-primario" data-sim>Colar valores</button></div>`;
+          let respondido = false;
+          const responder = (v) => { if (!respondido) { respondido = true; fechar(); resolve(v); } };
+          corpo.querySelector('[data-nao]').addEventListener('click', () => responder(false));
+          corpo.querySelector('[data-sim]').addEventListener('click', () => responder(true));
+          corpo.closest('dialog').addEventListener('close', () => responder(false));
+          corpo.querySelector('[data-sim]').focus();
+        },
+      });
     });
   }
 

@@ -273,6 +273,13 @@ usuário (a SPA não recarrega só com mudança de hash).
   validações anteriores como GRD. Não dê `mesa.validar` à agência: ela libera editar a distribuição enviada.
   `resumoFilial` devolve `validacao_grd_obrigatoria` e `pode_validar_agencia`.
 - Mesa sem a coluna "Realizado 12m" (v2.4, pedido do usuário): o valor segue no motor, em `distribuicao_itens` e na API.
+- Colar do Excel na Mesa (v2.5; decisões do usuário em 11/12/2026): várias células coladas num mês entram a partir dele
+  (colunas = meses seguintes, linhas = grupos seguintes **visíveis**, sem subtotal do gerente; uma coluna desce pelos
+  grupos). Leitura e encaixe em `public/js/colagem.js` (puro, testado no Node), com o `lerEntrada` da digitação; célula
+  vazia = zero; tudo ou nada. Antes de aplicar, **sempre** um diálogo com a prévia e o lembrete de conferir o grupo e a
+  ordem de linhas e colunas (`confirmarColagem`, pedido do usuário). A meta anual recusa colagem de várias células.
+  `parseCentavos` descarta espaços e tabulações: sem esse tratamento, várias células coladas num campo viram um número
+  emendado.
 - Painel (v2.3): os indicadores do topo valem para todas as agências do filtro: `contarCombinacoes` (`src/mesa.js`)
   conta as combinações fechadas com poucas consultas e o mesmo critério do `resumoFilial` (soma, trava e estrutura;
   combinação sem distribuição gerada conta à parte); `/api/painel/estrutura` recebe os filtros (`filiaisDoFiltro`).

@@ -148,6 +148,13 @@ A "Memória de cálculo" na Mesa mostra $H_g$, as participações em saldo e em 
 - **Redistribuir diferença:** rateia o saldo entre os grupos não travados (🔓), proporcional à sugestão e
   limitado à alçada de cada um (sem limite no produto sem trava). Num produto que não aceita números negativos, nenhum
   grupo fica abaixo de zero: o que não couber fica como saldo. Grupos editados manualmente ficam travados automaticamente.
+- **Colar do Excel (v2.5):** copie as células na planilha, clique na Mesa no mês onde o trecho começa e cole (Ctrl+V).
+  Como no Excel, as colunas vão para os meses seguintes e as linhas para os grupos seguintes, na ordem em que aparecem
+  na grade (as linhas de subtotal do gerente e os grupos escondidos pelo filtro não contam). Antes de aplicar, a Mesa
+  mostra em qual grupo e mês cada valor vai entrar: **confira se os valores são do grupo certo** e, num bloco, se a
+  ordem das linhas e colunas da planilha é a mesma da grade. Célula vazia vale zero. Se algum valor não for aceito, ou o
+  trecho passar de dezembro ou do último grupo, nada é colado. Os grupos que recebem valores ficam travados, e nada é
+  gravado até salvar o rascunho. A meta anual aceita só um valor.
 - **Calendário do ciclo (v2.3):** em **Parâmetros do ciclo**, a janela de **distribuição** (abertura e fechamento,
   ex.: 15/12/2026 a 15/01/2027) e as **janelas mensais de ajuste** (ex.: do dia 20 ao penúltimo dia útil do mês). O
   botão "Gerar pela regra" cria as janelas do ano (dia de abertura e o n-ésimo dia de segunda a sexta antes do fim do

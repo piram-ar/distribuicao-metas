@@ -643,6 +643,11 @@ fieldset.campo legend { padding: 0; margin-bottom: 5px; }
 .grade td.pactuado { background: var(--superficie-2); }
 .grade td.pactuado .cel { color: var(--texto-3); }
 .grade .linha-grupo.encerrado .col-nome { color: var(--texto-3); }
+/* Colagem da planilha na Mesa (v2.5): dica acima da grade e prévia no diálogo de confirmação. */
+.mesa .dica-colagem { margin-top: 12px; }
+.colagem-previa { max-height: 50vh; margin: 12px 0 8px; border: 1px solid var(--borda); border-radius: 8px; }
+.colagem-previa .tabela td.num, .colagem-previa .tabela th.num { text-align: right; white-space: nowrap; }
+.colagem-previa .tabela tbody th { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--texto); background: var(--superficie); position: static; white-space: normal; min-width: 180px; }
 .campo small.ajuda, .ajuda-campo { font-weight: 400; color: var(--texto-3); font-size: 12px; }
 .lista-carteiras .carteira-sem-principal { border-bottom: 1px dashed var(--borda); padding-bottom: 6px; margin-bottom: 2px; }
 /* Segmentos atendidos pela agência (campo do tipo lista). */
